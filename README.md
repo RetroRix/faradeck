@@ -40,7 +40,9 @@ works even if a CDN is down.
 ## What's inside
 
 - **Map home** — full-bleed CARTO dark map, people markers, trip route
-  line, geofence circles, live counter strip.
+  line, geofence circles, live counter strip. An expand button switches
+  to a **full-screen map**: all chrome hides except a live status chip
+  and an exit button (uses the Fullscreen API where available).
 - **Dashboard HUD** — presets Simple / Trip / Care / Tech / Night HUD;
   speed ring, compass, elevation, G-force (phone motion), battery, fuel EST
   with a big "I filled up" reset.
@@ -51,9 +53,8 @@ works even if a CDN is down.
   (overspeed / off-route / late / arrived), 2 h fatigue nudge.
 - **Media Deck** — location-aware radio (Radio Browser API, NOAA Weather
   Radio section, favorites), free-TV launch panel + local affiliate "watch
-  live" links by nearest market, Send to Driver prompts, audio-only lock
-  for video while the driver is moving, Things To Do when parked
-  (OpenStreetMap/Overpass).
+  live" links by nearest market, Send to Driver prompts, Things To Do
+  when parked (OpenStreetMap/Overpass).
 - **Comms** — watcher→driver notes and destinations (big NAVIGATE?
   prompt opens Google Maps), voice notes via MediaRecorder.
 - **Dashcam** — camera preview + incident clip recording with download
@@ -82,4 +83,5 @@ animating along plausible routes. Garage → "Remove demo data" deletes
 *only* demo rows; real data is never touched.
 
 Deep links for testing: `?view=dash|trips|people|garage`,
-`?scene=media|replay|backseat|…`, `?focus=FD-DAD01`, `?overlay=FD-DAD01`.
+`?scene=media|replay|backseat|…`, `?focus=FD-DAD01`, `?overlay=FD-DAD01`,
+`?mapfull=1` (open straight into the full-screen map).

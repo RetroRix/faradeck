@@ -233,7 +233,6 @@ body.night .chip.active{background:var(--red);border-color:var(--red)}
 .tv-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .tv-btn{padding:14px 10px;border-radius:11px;border:1px solid var(--line);background:rgba(0,0,0,.3);color:var(--ink);font-weight:600;font-size:13.5px;text-align:left}
 .tv-btn small{display:block;color:var(--dim);font-weight:400;font-size:11px;margin-top:3px}
-.lock-note{border:1px dashed rgba(255,180,84,.55);color:var(--amb);border-radius:11px;padding:13px;font-size:13px;background:rgba(255,180,84,.06)}
 
 /* misc feature bits */
 .bingo{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
@@ -256,10 +255,29 @@ input[type=range]{accent-color:var(--sky);width:100%}
 .kbd{font-family:var(--disp);background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:5px;padding:1px 6px;font-size:12px}
 .empty-note{color:var(--dim);font-size:13px;padding:10px;border:1px dashed var(--line);border-radius:10px;text-align:center}
 
+/* ============ FULL-SCREEN MAP ============ */
+#mapFsBtn{position:fixed;z-index:585;right:10px;top:122px;width:44px;height:44px;border-radius:12px;
+  display:flex;align-items:center;justify-content:center;color:var(--ink)}
+#mapFsBtn:hover{border-color:var(--line-strong);color:var(--sky)}
+#mapFsBtn svg{width:21px;height:21px}
+body:has(#npBar:not(.hidden)) #mapFsBtn{top:178px}
+#fsUI{position:fixed;inset:0;z-index:800;pointer-events:none}
+#fsChip{position:absolute;top:calc(10px + env(safe-area-inset-top));left:10px;pointer-events:auto;
+  display:flex;align-items:center;gap:9px;padding:8px 13px;font-size:13px;max-width:calc(100vw - 92px)}
+#fsChip b{font-family:var(--disp);letter-spacing:.04em}
+#fsExitBtn{position:absolute;top:calc(10px + env(safe-area-inset-top));right:10px;pointer-events:auto;
+  width:44px;height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;color:var(--ink)}
+#fsExitBtn:hover{border-color:var(--line-strong);color:var(--sky)}
+#fsExitBtn svg{width:21px;height:21px}
+body.mapfull #topbar,body.mapfull #scenes,body.mapfull #sheet,body.mapfull #focusCard,
+body.mapfull #tabbar,body.mapfull #npBar,body.mapfull #driveBar,body.mapfull #promptCard,
+body.mapfull #toastStack,body.mapfull #mapVignette,body.mapfull #mapFsBtn{display:none!important}
+
 /* ============ OVERLAY MODE ============ */
 body.overlay{background:transparent}
 body.overlay #map,body.overlay #topbar,body.overlay #scenes,body.overlay #sheet,body.overlay #tabbar,
-body.overlay #focusCard,body.overlay #mapVignette,body.overlay #npBar,body.overlay #driveBar{display:none!important}
+body.overlay #focusCard,body.overlay #mapVignette,body.overlay #npBar,body.overlay #driveBar,
+body.overlay #mapFsBtn,body.overlay #fsUI{display:none!important}
 #overlayUI{position:fixed;left:26px;bottom:26px;z-index:999;color:#fff;font-family:var(--disp)}
 .ov-brand{font-size:15px;letter-spacing:.25em;font-weight:700;text-shadow:0 2px 10px #000}
 .ov-brand span{color:var(--grn)}

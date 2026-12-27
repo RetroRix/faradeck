@@ -347,7 +347,7 @@ setInterval(()=>{
     const tr=tripOf(code);if(tr)tr.progress=d.p;
     checkFences(code,posOf(code));
   }
-  refreshMarkers();updateCounters();updateFocusCard();
+  refreshMarkers();updateCounters();updateFocusCard();updateFsChip();
   if(S.view==='dash'&&isDemoCode(S.focusCode))renderSheet();
   if(S.view==='trips'&&!sheetBusy())renderSheet();
 },3000);
@@ -800,7 +800,6 @@ function nearestMarket(pos){
   if(!pos)return MARKETS[0];let best=1e9,bm=MARKETS[0];
   MARKETS.forEach(m=>{const d=havMi([pos.lat,pos.lng],[m[1],m[2]]);if(d<best){best=d;bm=m}});return bm}
 function viewMedia(sh){
-  const driving=RT.driving&&RT.myPos&&RT.myPos.spd>5;
   const pos=RT.myPos||posOf(S.focusCode);
   const mkt=nearestMarket(pos);
   sh.innerHTML=`${head('Media Deck','TV & radio, like the MediaWall — rebuilt for the road')}
@@ -813,10 +812,7 @@ function viewMedia(sh){
   const body=sh.querySelector('#mediaBody');
   if(mediaTab==='radio')renderRadio(body,pos);
   else if(mediaTab==='tv'){
-    if(driving)body.innerHTML=`<div class="lock-note">🚗 <b>You're moving.</b> Video waits — audio only while driving. Radio keeps playing; TV unlocks when you park.</div>
-      <div class="sec-label">Audio-friendly live news</div><div class="tv-grid">
-      ${mkt[3].map(s=>`<button class="tv-btn" onclick="openGmaps('${s[2]}')">${esc(s[0])}<small>${esc(s[1])} • ${esc(mkt[0])} — listen / watch live</small></button>`).join('')}</div>`;
-    else body.innerHTML=`<div class="sec-label">Free live TV — tap to open</div><div class="tv-grid">
+    body.innerHTML=`<div class="sec-label">Free live TV — tap to open</div><div class="tv-grid">
       ${TV_SERVICES.map(s=>`<button class="tv-btn" onclick="openGmaps('${s[2]}')">${esc(s[0])}<small>${esc(s[1])}</small></button>`).join('')}</div>
       <div class="sec-label">Local stations near ${esc(mkt[0])}</div><div class="tv-grid">
       ${mkt[3].map(s=>`<button class="tv-btn" onclick="openGmaps('${s[2]}')">${esc(s[0])}<small>${esc(s[1])} • Watch live</small></button>`).join('')}</div>
@@ -1190,8 +1186,40 @@ if(qs.get('overlay')){
   if(!isDemoCode(code)&&code!==S.settings.myCode)subscribeWatch(code);
 }
 
+/* ================= FULL-SCREEN MAP ================= */
+let mapFull=false;
+function updateFsChip(){
+  if(!mapFull)return;
+  const code=S.focusCode;const pos=posOf(code);const st=liveStatusOf(code);
+  const name=code===S.settings.myCode?'You':((personByCode(code)||{}).name||code);
+  let html=`<span class="pill ${st==='LIVE'?'live':st==='STALE'?'stale':'ended'}">${st}</span><b>${esc(name)}</b>`;
+  if(pos)html+=`<span>${fmtSpd(pos.spd)} ${spdUnit()}</span>`;
+  const tr=tripOf(code);
+  if(tr&&tr.route){const eta=tripEta(tr);
+    html+=`<span>ETA ${eta.live?new Date(eta.live).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}):'—'} • ${fmtMi((1-tripProgress(tr))*tr.route.distMi)} mi to ${esc(tr.toName)}</span>`}
+  $('#fsChip').innerHTML=html;
+}
+function applyMapFull(){
+  document.body.classList.toggle('mapfull',mapFull);
+  $('#fsUI').classList.toggle('hidden',!mapFull);
+  updateFsChip();
+  [60,320].forEach(ms=>setTimeout(()=>{if(window.map)map.invalidateSize()},ms));
+}
+function setMapFull(on){
+  if(on===mapFull)return;mapFull=on;applyMapFull();
+  if(on){try{const p=document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen();
+      if(p&&p.catch)p.catch(()=>{})}catch(e){}}
+  else if(document.fullscreenElement){try{document.exitFullscreen()}catch(e){}}
+}
+document.addEventListener('fullscreenchange',()=>{
+  if(!document.fullscreenElement&&mapFull){mapFull=false;applyMapFull()}});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&mapFull&&!document.fullscreenElement)setMapFull(false)});
+
 /* ================= WIRING + INIT ================= */
 $$('#tabbar .tab').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
+$('#mapFsBtn').onclick=()=>setMapFull(true);
+$('#fsExitBtn').onclick=()=>setMapFull(false);
 $('#dbSos').onclick=sendSOS;
 $('#dbOk').onclick=sendOK;
 function applyLabels(){applyI18n()}
@@ -1199,6 +1227,7 @@ try{initMap()}catch(e){console.warn('Map unavailable:',e);window.map=null}
 renderScenes();applyLabels();mqttConnect();
 refreshMarkers();updateCounters();updateFocusCard();renderSheet();
 if(qs.get('overlay')){$('#overlayUI').classList.remove('hidden')}
+if(qs.get('mapfull'))setMapFull(true);
 if(qs.get('view')){S.view=qs.get('view');S.tab=['dash','trips','people','garage'].includes(S.view)?S.view:'map';syncTabs();renderSheet();updateFocusCard()}
 if(qs.get('scene'))applyScene(qs.get('scene'));
 if(qs.get('focus')){S.focusCode=qs.get('focus').toUpperCase();updateFocusCard();if(S.view==='dash')renderSheet();focusOnMap(S.focusCode)}
