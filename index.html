@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Faradeck — Every drive, LIVE</title>
+<meta name="description" content="Faradeck: phone-only live vehicle tracking. File a trip like a flight plan, share a code, and follow the drive LIVE.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>▲</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="map"></div>
+<div id="mapVignette"></div>
+
+<!-- ===== TOP BAR ===== -->
+<header id="topbar">
+  <div class="brand glass">
+    <div class="brand-mark">▲</div>
+    <div class="brand-text">
+      <div class="brand-name">FARADECK</div>
+      <div class="brand-tag">Every drive, <span class="live-word">LIVE</span></div>
+    </div>
+  </div>
+  <div class="counters glass" id="counters">
+    <div class="counter"><span class="cnum" id="cLive">0</span><span class="clab" data-i18n="live">LIVE</span></div>
+    <div class="cdiv"></div>
+    <div class="counter"><span class="cnum" id="cTrip">0</span><span class="clab" data-i18n="ontrip">ON TRIP</span></div>
+    <div class="cdiv"></div>
+    <div class="counter"><span class="cnum" id="cArr">0</span><span class="clab" data-i18n="arrived">ARRIVED</span></div>
+    <div class="cdiv"></div>
+    <div class="counter conn"><span class="dot" id="connDot"></span><span class="clab" id="connLab">…</span></div>
+  </div>
+</header>
+
+<!-- ===== SCENES RAIL ===== -->
+<nav id="scenes" aria-label="Scenes"></nav>
+
+<!-- ===== MAIN SHEET (views swap here) ===== -->
+<main id="sheet" class="glass"></main>
+
+<!-- ===== MAP FOCUS CARD (map tab) ===== -->
+<div id="focusCard" class="glass"></div>
+
+<!-- ===== NOW PLAYING BAR ===== -->
+<div id="npBar" class="glass hidden">
+  <button id="npToggle" class="np-btn">❚❚</button>
+  <div class="np-meta"><div id="npName">—</div><div id="npSub">Radio</div></div>
+  <button id="npStop" class="np-btn">■</button>
+</div>
+
+<!-- ===== DRIVER SIMPLIFIED BAR ===== -->
+<div id="driveBar" class="glass hidden">
+  <div class="db-speed"><span id="dbSpeed">0</span><span class="db-unit" id="dbUnit">mph</span></div>
+  <div class="db-mid"><div id="dbEta">—</div><div id="dbDest">—</div></div>
+  <button class="db-btn ok" id="dbOk">I'M OK</button>
+  <button class="db-btn sos" id="dbSos">SOS</button>
+</div>
+
+<!-- ===== INCOMING PROMPT (send-to-driver / dest) ===== -->
+<div id="promptCard" class="glass hidden"></div>
+
+<div id="toastStack"></div>
+<div id="modalRoot"></div>
+
+<!-- ===== BOTTOM TAB BAR ===== -->
+<nav id="tabbar">
+  <button data-tab="map" class="tab active"><span class="tico">◎</span><span data-i18n="tab_map">Map</span></button>
+  <button data-tab="dash" class="tab"><span class="tico">◉</span><span data-i18n="tab_dash">Dashboard</span></button>
+  <button data-tab="trips" class="tab"><span class="tico">➤</span><span data-i18n="tab_trips">Trips</span></button>
+  <button data-tab="people" class="tab"><span class="tico">♥</span><span data-i18n="tab_people">People</span></button>
+  <button data-tab="garage" class="tab"><span class="tico">⚙</span><span data-i18n="tab_garage">Garage</span></button>
+</nav>
+
+<!-- ===== OBS OVERLAY ===== -->
+<div id="overlayUI" class="hidden">
+  <div class="ov-brand">FARADECK <span>• LIVE</span></div>
+  <div class="ov-main">
+    <div class="ov-speed"><span id="ovSpeed">0</span><small id="ovUnit">mph</small></div>
+    <div class="ov-info">
+      <div id="ovName">—</div>
+      <div id="ovStatus">Waiting for signal…</div>
+      <div class="ov-bar"><div id="ovProg"></div></div>
+      <div id="ovEta">—</div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== PRINT SUMMARY ===== -->
+<div id="printSummary"></div>
+
+<audio id="radioPlayer" preload="none"></audio>
+
+<script src="vendor/leaflet.js"></script>
+<script src="vendor/mqtt.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
