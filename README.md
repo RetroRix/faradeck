@@ -56,7 +56,13 @@ works even if a CDN is down.
   live" links by nearest market, Send to Driver prompts, Things To Do
   when parked (OpenStreetMap/Overpass).
 - **Comms** — watcher→driver notes and destinations (big NAVIGATE?
-  prompt opens Google Maps), voice notes via MediaRecorder.
+  prompt starts in-app directions), voice notes via MediaRecorder.
+- **In-app directions** — every Directions action (tap-the-map spot
+  sheet, driver cards, trip detail, replay stops, parked car, nearby
+  places) routes inside Faradeck: OSRM road route drawn on Faradeck's
+  own map with a turn-by-turn panel (distance, drive time, steps).
+  "Open in Maps" remains as a secondary button in the panel and opens
+  in a new tab — Faradeck's own tab is never navigated away.
 - **Dashcam** — camera preview + incident clip recording with download
   (mounted/parked use).
 - **Convoy** — multiple codes on one map with live gap distances and a

@@ -100,7 +100,7 @@ const RT={myPos:null,myPrev:null,driving:false,driveStart:0,lastPub:0,lastMove:0
   replay:{playing:false,idx:0,timer:null}, destPrompt:null, tripPick:{from:null,to:null},
   tripForm:{driver:null,from:'',to:'',when:'',veh:''},
   radar:{on:false,layer:null,path:null,host:null,timer:null,src:null},
-  showFences:true, showRoute:true, spot:null, layerTap:0, railTimer:null, renamePlace:null};
+  showFences:true, showRoute:true, spot:null, dir:null, layerTap:0, railTimer:null, renamePlace:null};
 const DEMO_CFG={'FD-DAD01':{route:DAD_ROUTE,p:0.44,loopMin:16,base:66,driver:'Dad'},
   'FD-ROB02':{route:ROB_ROUTE,p:0.30,loopMin:8,base:58,driver:'Robert',pingpong:true},
   'FD-DOL03':{route:DOL_ROUTE,p:1,loopMin:9,base:0,driver:'Dolores',ended:true}};
@@ -556,6 +556,7 @@ function renderScenes(){
   $$('#scenes .chip').forEach(c=>c.onclick=()=>applyScene(c.dataset.scene));
 }
 function applyScene(id){
+  if(RT.dir)endDirections(); // scenes replace the sheet — end any in-app route with it
   S.scene=id;renderScenes();
   const go=(view,tab,preset)=>{S.view=view;S.tab=tab;if(preset)S.settings.preset=preset;
     $$('#tabbar .tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));renderSheet();updateFocusCard()};
@@ -574,7 +575,8 @@ function applyScene(id){
     case 'passport':go('passport','people');break;
   }
 }
-function setTab(tab){S.tab=tab;S.view=tab;S.scene='';
+function setTab(tab){if(RT.dir)endDirections(); // leaving the view ends any in-app route
+  S.tab=tab;S.view=tab;S.scene='';
   $$('#tabbar .tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
   renderScenes();renderSheet();updateFocusCard()}
 /* ---------- tap-the-map spot sheet + saved places ---------- */
@@ -621,7 +623,8 @@ function renderSpotCard(){
       <button class="btn small ${saved?'':'primary'}" id="spotSave">${saved?'✓ Saved':'☆ Save place'}</button>
     </div>`;
   $('#spotX').onclick=()=>{closeSpot();updateFocusCard()};
-  $('#spotDir').onclick=()=>openGmaps(`https://www.google.com/maps/dir/?api=1&destination=${spot.lat},${spot.lng}`);
+  $('#spotDir').onclick=()=>{const nm=($('#spotName')?$('#spotName').value.trim():'')||spot.name||'Dropped pin';
+    startDirections({lat:spot.lat,lng:spot.lng,name:nm})};
   const sv=$('#spotSave');if(sv)sv.onclick=()=>{
     const nm=$('#spotName').value.trim()||spot.name||'Dropped pin';
     if(spot.savedId){const pl=S.places.find(p=>p.id===spot.savedId);if(pl){pl.name=nm;save()}}
@@ -650,12 +653,136 @@ function updateFocusCard(){
     <div class="btnrow">
       <button class="btn small" onclick="focusOnMap('${code}')">◎ Center</button>
       <button class="btn small" onclick="S.view='dash';S.tab='dash';syncTabs();renderSheet()">◉ Dashboard</button>
-      ${code!==S.settings.myCode?`<button class="btn small" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${pos?pos.lat+','+pos.lng:''}')">Directions to them</button>`:''}
+      ${code!==S.settings.myCode&&pos?`<button class="btn small" onclick="dirToDriver('${code}')">Directions to them</button>`:''}
       ${p&&code!==S.settings.myCode?`<button class="btn small danger" onclick="confirmRemoveDriver('${p.id}')">Remove driver</button>`:''}
     </div>`;
 }
 function focusOnMap(code){closeSpot();const pos=posOf(code);if(pos&&window.map)map.flyTo([pos.lat,pos.lng],Math.max(map.getZoom(),11))}
-function openGmaps(url){window.open(url,'_blank')}
+function openGmaps(url){
+  /* Open in a NEW tab via a real anchor click — never window.open().
+     Faradeck runs as an iOS standalone (home-screen) web app, and
+     window.open() from a standalone app can hand the app's OWN webview
+     to the external page: the link the owner tapped opened Maps, and
+     when he closed Maps and came back, Faradeck was a blank white
+     screen with no navigation chrome to escape it (his report). An
+     anchor with target=_blank keeps Faradeck's document untouched in
+     its own tab; the resume hardening below is the safety net for the
+     return trip. */
+  try{const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener noreferrer';
+    document.body.appendChild(a);a.click();a.remove()}
+  catch(e){try{window.open(url,'_blank')}catch(e2){}}
+}
+/* ================= IN-APP DIRECTIONS =================
+   Directions used to be a Google Maps link (openGmaps): on the
+   owner's iPhone it handed him to Apple Maps, and coming back left
+   Faradeck on a white screen. Directions are now computed and drawn
+   inside Faradeck (OSRM, the same router the trip routes use): the
+   route line goes on Faradeck's own map and the steps live in a
+   sheet panel (S.view==='directions', rendered from RT.dir, so the
+   3 s tick and any other re-render reproduce the panel instead of
+   wiping it, and the Leaflet layer is untouched by re-renders).
+   "Open in Maps" stays as a secondary button for anyone who wants
+   the external app. */
+let dirLine=null,dirStartMark=null;
+function startDirections(target){
+  if(!target||target.lat==null||target.lng==null||isNaN(+target.lat)||isNaN(+target.lng)){
+    toast('No destination position to route to.','alert');return}
+  endDirections(); // clear any previous route first
+  if(mapFull)setMapFull(false);
+  if(hudFull)setHudFull(false);
+  const d={target:{lat:+target.lat,lng:+target.lng,name:target.name||'Destination'},
+    origin:null,fromCentre:false,loading:false,error:null,route:null,steps:null};
+  RT.dir=d;
+  S.view='directions';
+  if(RT.myPos){d.origin={lat:RT.myPos.lat,lng:RT.myPos.lng};d.loading=true;renderSheet();loadDirRoute()}
+  else renderSheet(); // no position yet: the panel says so and offers the map-centre start
+}
+async function loadDirRoute(){
+  const d=RT.dir;if(!d||!d.origin)return;
+  d.loading=true;d.error=null;renderSheet();
+  const res=await getRouteSteps(d.origin,d.target);
+  if(RT.dir!==d)return; // directions were ended or replaced while loading
+  d.loading=false;
+  if(res.error){d.error=res.error;renderSheet();return}
+  d.route=res;d.steps=res.steps;drawDirRoute(res.coords);renderSheet();
+}
+function dirFromCentre(){
+  const d=RT.dir;if(!d||typeof map==='undefined'||!map)return;
+  const c=map.getCenter();d.origin={lat:c.lat,lng:c.lng};d.fromCentre=true;loadDirRoute();
+}
+function drawDirRoute(coords){
+  if(typeof map==='undefined'||!map||!coords||coords.length<2)return;
+  clearDirLayers();
+  dirLine=L.polyline(coords,{color:'#57c8ff',weight:5,opacity:.92}).addTo(map);
+  const d=RT.dir;
+  if(d&&d.origin)dirStartMark=L.circleMarker([d.origin.lat,d.origin.lng],
+    {radius:6,color:'#04121c',weight:2,fillColor:'#3dff9e',fillOpacity:1}).addTo(map);
+  try{map.fitBounds(dirLine.getBounds(),{padding:[46,46]})}catch(e){}
+}
+function clearDirLayers(){
+  if(typeof map!=='undefined'&&map){
+    if(dirLine){try{map.removeLayer(dirLine)}catch(e){}dirLine=null}
+    if(dirStartMark){try{map.removeLayer(dirStartMark)}catch(e){}dirStartMark=null}}
+  else{dirLine=null;dirStartMark=null}
+}
+function endDirections(){
+  clearDirLayers();
+  RT.dir=null;
+  if(S.view==='directions'){S.view='map';renderSheet()}
+}
+function dirMapsUrl(d){
+  let u=`https://www.google.com/maps/dir/?api=1&destination=${d.target.lat},${d.target.lng}`;
+  if(d.origin)u+=`&origin=${d.origin.lat},${d.origin.lng}`;
+  return u;
+}
+function dirToDriver(code){
+  const pos=posOf(code);
+  if(!pos){toast('No position for that driver yet.','alert');return}
+  const p=personByCode(code);
+  startDirections({lat:pos.lat,lng:pos.lng,name:p?p.name:code});
+}
+function dirToTrip(id){
+  const tr=S.trips.find(x=>x.id===id);if(!tr)return;
+  const cs=tr.route&&tr.route.coords;
+  if(cs&&cs.length){const last=cs[cs.length-1];
+    startDirections({lat:last[0],lng:last[1],name:tr.toName});return}
+  geocode(tr.toName).then(g=>startDirections({lat:g.lat,lng:g.lng,name:tr.toName}))
+    .catch(()=>toast('Could not find that destination.','alert'));
+}
+function viewDirections(sh){
+  const d=RT.dir;
+  if(!d){sh.innerHTML=`${head('Directions','')}
+    <div class="empty-note">No active route. Tap the map, a driver, or a saved place and choose Directions.</div>
+    <div class="btnrow"><button class="btn" onclick="setTab('map')">Back to map</button></div>`;return}
+  let body='';
+  if(!d.origin){
+    body=`<div class="empty-note">We don't have your location yet, so there is nothing to route from. Start a Live Drive, or tap ⌖ Center on me in the Layers rail, then try again.</div>
+    <div class="btnrow"><button class="btn primary" onclick="dirFromCentre()">Route from the map centre instead</button></div>
+    <div style="font-size:12px;color:var(--faint);margin-top:6px">A route from the map centre starts wherever the map is looking — not from where you are.</div>`;
+  }else if(d.loading){
+    body=`<div class="empty-note">Finding the road route…</div>`;
+  }else if(d.error==='noroute'){
+    body=`<div class="empty-note">No driving route found to ${esc(d.target.name)} — the road network doesn't reach there from ${d.fromCentre?'the map centre':'your location'}.</div>`;
+  }else if(d.route){
+    const r=d.route;const arr=new Date(Date.now()+r.durMin*60000);
+    body=`<div class="tiles">
+      <div class="tile"><div class="tv">${fmtMi(r.distMi)}</div><div class="tl">Miles</div></div>
+      <div class="tile"><div class="tv">${fmtDur(r.durMin)}</div><div class="tl">Drive time</div></div>
+      <div class="tile"><div class="tv">${arr.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}</div><div class="tl">Arrive ~</div></div>
+    </div>
+    <div style="font-size:12px;color:var(--dim);margin-top:8px">${d.fromCentre?'Starts at the map centre — not your live position. ':''}${esc(r.src)}${r.src.indexOf('straight-line')===0?' — not a road route.':''}</div>
+    <div class="sec-label">Turn by turn</div>
+    <div class="dir-steps">${(d.steps||[]).map(s=>`<div class="dir-step"><div class="dir-step-tx">${esc(s.text)}</div>${s.distMi>0.02?`<div class="dir-step-d">${fmtMi(s.distMi)} mi</div>`:''}</div>`).join('')}</div>`;
+  }
+  sh.innerHTML=`${head('Directions','to '+d.target.name)}
+  ${body}
+  <div class="btnrow">
+    <button class="btn" id="dirExt">Open in Maps</button>
+    <button class="btn danger" id="dirEnd">End directions</button>
+  </div>`;
+  const ex=$('#dirExt');if(ex)ex.onclick=()=>openGmaps(dirMapsUrl(d));
+  const en=$('#dirEnd');if(en)en.onclick=()=>{endDirections();setTab('map')};
+}
 function syncTabs(){$$('#tabbar .tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===S.tab))}
 function closeSheetToMap(){
   if(mapFull)return; // full-screen map has its own exit control
@@ -686,9 +813,10 @@ function showPrompt(o){
       `<button class="btn ${i===0?'primary':''}" data-pa="${i}">${esc(a[0])}</button>`).join('')}</div>`;
   pc.querySelectorAll('[data-pa]').forEach(b=>b.onclick=()=>{
     const act=o.actions[+b.dataset.pa][1];pc.classList.add('hidden');
-    if(act==='nav'&&o.navQ)openGmaps('https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(o.navQ));
+    if(act==='nav'&&o.navQ)geocode(o.navQ).then(g=>startDirections({lat:g.lat,lng:g.lng,name:g.name}))
+      .catch(()=>toast('Could not find that destination.','alert'));
     if(act==='media'&&o.mediaUrl)playRadio(o.mediaUrl,o.big,'Sent to driver');
-    if(act==='dir'&&o.code){const pos=posOf(o.code);if(pos)openGmaps(`https://www.google.com/maps/dir/?api=1&destination=${pos.lat},${pos.lng}`)}
+    if(act==='dir'&&o.code)dirToDriver(o.code);
   });
   setTimeout(()=>pc.classList.add('hidden'),45000);
 }
@@ -709,7 +837,8 @@ function renderSheet(){
   const fid=ae&&ae.id&&sh.contains(ae)?ae.id:null;
   const caret=ae&&typeof ae.selectionStart==='number'?ae.selectionStart:null;
   const views={dash:viewDash,trips:viewTrips,people:viewPeople,garage:viewGarage,media:viewMedia,
-    replay:viewReplay,convoy:viewConvoy,parked:viewParked,tour:viewTour,backseat:viewBackseat,camp:viewCamp,passport:viewPassport};
+    replay:viewReplay,convoy:viewConvoy,parked:viewParked,tour:viewTour,backseat:viewBackseat,camp:viewCamp,passport:viewPassport,
+    directions:viewDirections};
   if(S.view==='map'||!views[S.view]){sh.classList.remove('open');updateFocusCard();return}
   sh.classList.add('open');views[S.view](sh);
   if(fid){const n=document.getElementById(fid);
@@ -783,7 +912,7 @@ function viewDash(sh){
     </div>`
   :`<div class="btnrow">
       <button class="btn" onclick="focusOnMap('${code}')">◎ Center on map</button>
-      ${pos?`<button class="btn" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${pos.lat},${pos.lng}')">Directions to them</button>`:''}
+      ${pos?`<button class="btn" onclick="dirToDriver('${code}')">Directions to them</button>`:''}
     </div>
     <div class="sec-label">Ride Shotgun</div>
     <div style="font-size:13px;color:var(--dim)">You are seeing the exact dashboard ${esc(name)} sees. Send a note or a destination from the People tab.</div>`}
@@ -834,6 +963,51 @@ async function getRoute(a,b){
   }catch(e){
     const d=havMi([a.lat,a.lng],[b.lat,b.lng]);
     return{coords:[[a.lat,a.lng],[b.lat,b.lng]],distMi:d,durMin:d/45*60,src:'straight-line estimate (router offline)'}}
+}
+/* Turn-by-turn route for the in-app directions panel. Same OSRM
+   service as getRoute, with steps=true. Honesty rules match the rest
+   of the app: an OSRM "NoRoute" answer is reported as no-route (never
+   papered over), and only a network/service failure falls back to the
+   labelled straight line. */
+function stepText(st){
+  const m=st.maneuver||{};const nm=(st.name&&st.name!=='-')?st.name:'';
+  const onto=nm?` onto ${nm}`:'',on=nm?` on ${nm}`:'';
+  const mod=m.modifier||'';
+  let s;
+  switch(m.type){
+    case 'depart':s=`Head ${mod||'forward'}${on}`;break;
+    case 'arrive':s='Arrive at your destination';break;
+    case 'turn':s=mod==='straight'?`Continue straight${onto}`:`Turn ${mod}${onto}`;break;
+    case 'continue':s=`Continue${on}`;break;
+    case 'new name':s=`Continue${onto}`;break;
+    case 'merge':s=`Merge${onto}`;break;
+    case 'on ramp':s=`Take the ramp${onto}`;break;
+    case 'off ramp':s=`Take the exit${m.exit?' '+m.exit:''}${onto}`;break;
+    case 'fork':s=`Keep ${mod||'straight'} at the fork${onto}`;break;
+    case 'end of road':s=`At the end of the road, turn ${mod}${onto}`;break;
+    case 'roundabout':case 'rotary':s=`At the roundabout, take exit ${m.exit||''}${onto}`.replace('  ',' ');break;
+    case 'roundabout turn':s=`At the roundabout, turn ${mod}${onto}`;break;
+    case 'exit roundabout':case 'exit rotary':s=`Exit the roundabout${onto}`;break;
+    default:s=(mod?`Bear ${mod}`:'Continue')+onto;
+  }
+  return s.charAt(0).toUpperCase()+s.slice(1);
+}
+async function getRouteSteps(a,b){
+  try{
+    const r=await fetch(`https://router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=full&geometries=geojson&steps=true`);
+    const j=await r.json();
+    if(j.code==='NoRoute')return{error:'noroute'};
+    if(j.routes&&j.routes.length){const rt=j.routes[0];const steps=[];
+      (rt.legs||[]).forEach(leg=>(leg.steps||[]).forEach(st=>
+        steps.push({text:stepText(st),distMi:st.distance/1609.34})));
+      return{coords:rt.geometry.coordinates.map(c=>[c[1],c[0]]),distMi:rt.distance/1609.34,
+        durMin:rt.duration/60,steps,src:'OSRM road route'}}
+    return{error:'noroute'};
+  }catch(e){
+    const d=havMi([a.lat,a.lng],[b.lat,b.lng]);
+    return{coords:[[a.lat,a.lng],[b.lat,b.lng]],distMi:d,durMin:d/45*60,
+      steps:[{text:'No road route could be loaded — this line is straight to the destination, not a driving route.',distMi:d}],
+      src:'straight-line estimate (router offline)'}}
 }
 
 /* ================= PLACE AUTOCOMPLETE =================
@@ -1120,12 +1294,13 @@ function tripDetailHTML(tr){
   <div style="font-size:13px;color:var(--dim);margin-top:8px">${esc(statusSentence(tr.code))}<br>Share code <span class="kbd">${esc(tr.code)}</span>${tr.routeSrc?' • '+esc(tr.routeSrc):''}</div>
   <div class="btnrow">
     <button class="btn small" onclick="S.focusCode='${tr.code}';S.view='dash';S.tab='dash';syncTabs();renderSheet()">◉ Open dashboard</button>
-    <button class="btn small" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(tr.fromName)}&destination=${encodeURIComponent(tr.toName)}')">Open in Google Maps</button>
+    <button class="btn small" id="tdDir">Directions</button>
     ${!tr.is_demo?`<button class="btn small danger" id="tdDel">Delete trip</button>`:''}
   </div>`;
 }
 function bindTripDetail(det){const d=det.querySelector('#tdDel');if(d)d.onclick=()=>{
-  S.trips=S.trips.filter(x=>x.id!==S.selTrip);S.selTrip=null;save();renderSheet();refreshMarkers()}}
+  S.trips=S.trips.filter(x=>x.id!==S.selTrip);S.selTrip=null;save();renderSheet();refreshMarkers()}
+  const tb=det.querySelector('#tdDir');if(tb)tb.onclick=()=>dirToTrip(S.selTrip)}
 function watchCode(code){
   if(!code)return;
   if(isDemoCode(code)||code===S.settings.myCode||personByCode(code)){
@@ -1228,7 +1403,7 @@ function personDetailHTML(p){
   <div style="font-size:13.5px;line-height:1.5">${esc(statusSentence(p.code))}</div>
   <div class="btnrow">
     <button class="btn small" onclick="focusOnMap('${p.code}')">◎ Center</button>
-    ${pos?`<button class="btn small" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${pos.lat},${pos.lng}')">Directions to them</button>`:''}
+    ${pos?`<button class="btn small" onclick="dirToDriver('${p.code}')">Directions to them</button>`:''}
     <button class="btn small" onclick="S.focusCode='${p.code}';S.view='dash';S.tab='dash';syncTabs();renderSheet()">◉ Their dashboard</button>
     ${p.code!==S.settings.myCode?`<button class="btn small danger" onclick="confirmRemoveDriver('${p.id}')">Remove driver</button>`:''}
   </div>
@@ -1583,7 +1758,7 @@ function replayDetailHTML(d){
   <button class="btn" id="rpSummary">🧾 Trip summary</button>
   <button class="btn" id="rpJson">⬇ Black-Box Packet (JSON)</button></div>
   <div class="sec-label">Stops on this drive</div>
-  ${stops.length?stops.map(si=>`<div class="feed-item">Stop near point ${si+1} — ${new Date(pts[si].t).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})} <button class="btn small ghost" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${pts[si].lat},${pts[si].lng}')">Directions to stop</button></div>`).join(''):'<div class="empty-note">No stops long enough to list.</div>'}`;
+  ${stops.length?stops.map(si=>`<div class="feed-item">Stop near point ${si+1} — ${new Date(pts[si].t).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})} <button class="btn small ghost" onclick="startDirections({lat:${pts[si].lat},lng:${pts[si].lng},name:'Stop near point ${si+1}'})">Directions to stop</button></div>`).join(''):'<div class="empty-note">No stops long enough to list.</div>'}`;
 }
 let replayMarker=null;
 function bindReplay(sh,d){
@@ -1649,7 +1824,7 @@ async function overpass(lat,lng,q){
 function viewParked(sh){
   const pos=RT.myPos||posOf(S.focusCode);
   sh.innerHTML=`${head('Parked Mode','Engine off — here is what is around you')}
-  <div class="btnrow">${S.parkedSpot?`<button class="btn" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${S.parkedSpot.lat},${S.parkedSpot.lng}')">🧭 Walk me back to my car</button>
+  <div class="btnrow">${S.parkedSpot?`<button class="btn" onclick="startDirections({lat:${S.parkedSpot.lat},lng:${S.parkedSpot.lng},name:'Your parked car'})">🧭 Walk me back to my car</button>
   <button class="btn ghost" id="pkClear">Forget spot</button>`:`<button class="btn primary" id="pkSave">📍 Remember where I parked</button>`}</div>
   <div class="sec-label">Saved places</div>
   ${S.places.map(pl=>RT.renamePlace===pl.id
@@ -1683,10 +1858,13 @@ function viewParked(sh){
   const pcn=sh.querySelector('[data-plcancel]');if(pcn)pcn.onclick=()=>{RT.renamePlace=null;renderSheet()};
   if(pos)overpass(pos.lat,pos.lng,'"tourism"~"attraction|museum|viewpoint|gallery"').then(els=>{
     const el=$('#pkList');if(!el)return;
-    el.innerHTML=els.length?els.slice(0,8).map(e=>`<div class="lrow"><div class="lm"><div class="lt">${esc(e.tags.name||'Point of interest')}</div>
+    const list=els.slice(0,8);
+    el.innerHTML=list.length?list.map((e,ix)=>`<div class="lrow"><div class="lm"><div class="lt">${esc(e.tags.name||'Point of interest')}</div>
       <div class="ls">${esc(e.tags.tourism||'attraction')} • ${fmtMi(havMi([pos.lat,pos.lng],[e.lat,e.lon]))} mi away</div></div>
-      <button class="btn small" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${e.lat},${e.lon}')">Go</button></div>`).join('')
+      <button class="btn small" data-poidir="${ix}">Go</button></div>`).join('')
       :'<div class="empty-note">No listed attractions within a few miles — try the Media deck or a local station site for events.</div>';
+    el.querySelectorAll('[data-poidir]').forEach(b=>b.onclick=()=>{const e=list[+b.dataset.poidir];
+      startDirections({lat:e.lat,lng:e.lon,name:e.tags.name||'Point of interest'})});
   }).catch(()=>{const el=$('#pkList');if(el)el.innerHTML='<div class="empty-note">Places service is offline right now. Your parked spot and media still work.</div>'});
 }
 
@@ -1761,10 +1939,13 @@ function viewCamp(sh){
   <div class="feed-item">Dark Sky panel: no light dome + clear sky = Milky Way season. Kill white lights, use red light, give your eyes 20 minutes.</div>`;
   if(pos)overpass(pos.lat,pos.lng,'"tourism"="camp_site"').then(els=>{
     const el=$('#cpList');if(!el)return;
-    el.innerHTML=els.length?els.slice(0,8).map(e=>`<div class="lrow"><div class="lm"><div class="lt">⛺ ${esc(e.tags.name||'Campground')}</div>
+    const list=els.slice(0,8);
+    el.innerHTML=list.length?list.map((e,ix)=>`<div class="lrow"><div class="lm"><div class="lt">⛺ ${esc(e.tags.name||'Campground')}</div>
       <div class="ls">${fmtMi(havMi([pos.lat,pos.lng],[e.lat,e.lon]))} mi away</div></div>
-      <button class="btn small" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${e.lat},${e.lon}')">Go</button></div>`).join('')
+      <button class="btn small" data-campdir="${ix}">Go</button></div>`).join('')
       :'<div class="empty-note">No mapped campgrounds within a few miles.</div>';
+    el.querySelectorAll('[data-campdir]').forEach(b=>b.onclick=()=>{const e=list[+b.dataset.campdir];
+      startDirections({lat:e.lat,lng:e.lon,name:e.tags.name||'Campground'})});
   }).catch(()=>{const el=$('#cpList');if(el)el.innerHTML='<div class="empty-note">Places service offline.</div>'});
 }
 
@@ -1846,6 +2027,44 @@ async function setHudWakeLock(on){
 }
 document.addEventListener('visibilitychange',()=>{
   if(hudFull&&document.visibilityState==='visible')setHudWakeLock(true)});
+
+/* ================= RESUME HARDENING =================
+   Returning to Faradeck from another app (Maps, a TV/radio link, the
+   app switcher) must always land on a live app — never the white
+   screen the owner hit after closing Apple Maps. Investigation: the
+   old Directions path used window.open() from this standalone
+   home-screen app, which on iOS can hand the app's own webview to
+   the external page; on return the webview was left showing that
+   blank page with no way back (see openGmaps). There was also NO
+   pageshow handler at all, so nothing repaired the app on return.
+   Directions are in-app now and external opens use a target=_blank
+   anchor; this handler is the safety net for every return path.
+   It never throws, it re-sizes (and if needed re-creates) the map,
+   it makes sure the "map failed" fallback never covers a healthy
+   map, and it re-renders whatever view state says is on screen. */
+function resumeApp(){
+  try{
+    if((!window.map||typeof map==='undefined')&&typeof L!=='undefined'&&typeof initMap==='function'){
+      try{initMap();refreshMarkers()}catch(e){} // map died while away — rebuild it
+    }
+    if(window.map){
+      try{map.invalidateSize()}catch(e){}
+      const fb=$('#mapFallback');if(fb)fb.classList.add('hidden');
+      // A backgrounded webview can come back with the map container
+      // collapsed; re-check after a beat and force the size again.
+      setTimeout(()=>{try{if(window.map){const el=document.getElementById('map');
+        if(el&&el.clientHeight===0)el.style.height='100%';
+        map.invalidateSize()}}catch(e){}},350);
+    }
+    renderSheet(); // re-render whichever view is current (map view just re-shows the focus card)
+    if(hudFull)renderHudFull();
+    if(mapFull)updateFsChip();
+  }catch(e){/* a resume handler must never take the app down with it */}
+}
+window.addEventListener('pageshow',()=>{resumeApp()}); // covers bfcache restores (e.persisted) too
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible')resumeApp()});
+window.addEventListener('focus',()=>{resumeApp()});
 function renderHudFull(){
   if(!hudFull)return;
   const body=$('#hudFullBody');if(!body)return;
