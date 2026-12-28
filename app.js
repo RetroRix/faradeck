@@ -665,6 +665,10 @@ function showPrompt(o){
 
 /* ================= SHEET ROUTER ================= */
 function renderSheet(){
+  // Leaving the dashcam view — tab switch, scene switch, sheet close, preset
+  // change — must never leave the camera live in the background.
+  const dashWillShow=S.view==='dash'&&S.settings.preset==='tech'&&S.focusCode===S.settings.myCode;
+  if(!dashWillShow&&(RT.camStream||RT.camRec))stopCam();
   const sh=$('#sheet');
   const views={dash:viewDash,trips:viewTrips,people:viewPeople,garage:viewGarage,media:viewMedia,
     replay:viewReplay,convoy:viewConvoy,parked:viewParked,tour:viewTour,backseat:viewBackseat,camp:viewCamp,passport:viewPassport};
@@ -1019,24 +1023,45 @@ async function toggleVoiceNote(btn){
 
 /* ================= DASHCAM ================= */
 function dashcamHTML(){
-  return `<div class="sec-label">Dashcam (mounted phone)</div>
+  return `<div class="sec-label">Dashcam (mounted phone) <span id="camState" class="pill ended">● CAMERA OFF</span></div>
   <video class="cam" id="camVid" autoplay muted playsinline></video>
   <div style="font-size:12px;color:var(--dim);margin-top:6px">Preview uses your camera. Record an incident clip and download it — clips never leave this device unless you share them. Use mounted or parked only.</div>
   <div class="btnrow"><button class="btn small" id="camStart">Start camera</button>
+  <button class="btn small danger" id="camStop" disabled>■ Camera off</button>
   <button class="btn small" id="camRec" disabled>● Record clip</button><span id="camDl"></span></div>`;
 }
+function camIsOn(){return !!(RT.camStream&&RT.camStream.getVideoTracks().some(t=>t.readyState==='live'))}
+function syncCamUI(){
+  const on=camIsOn(); // the indicator tells the truth: on only while a live track exists
+  const st=document.querySelector('#camState');
+  if(st){st.textContent=on?'● CAMERA ON':'● CAMERA OFF';st.className='pill '+(on?'live':'ended')}
+  const sv=document.querySelector('#camStart'),ov=document.querySelector('#camStop'),rv=document.querySelector('#camRec'),vid=document.querySelector('#camVid');
+  if(sv){sv.disabled=on;sv.textContent=on?'Camera on':'Start camera'}
+  if(ov)ov.disabled=!on;
+  if(rv&&!RT.camRec)rv.disabled=!on;
+  if(vid){if(on&&vid.srcObject!==RT.camStream)vid.srcObject=RT.camStream; // re-attach after a same-view re-render
+    else if(!on&&vid.srcObject)vid.srcObject=null}
+}
+function stopCam(){
+  if(RT.camRec){try{RT.camRec.stop()}catch(e){}} // flush + save the clip first if recording
+  if(RT.camStream){RT.camStream.getTracks().forEach(t=>{try{t.stop()}catch(e){}});RT.camStream=null}
+  syncCamUI();
+}
 function bindDashcam(sh){
-  const sv=sh.querySelector('#camStart'),rv=sh.querySelector('#camRec'),vid=sh.querySelector('#camVid');
+  const sv=sh.querySelector('#camStart'),rv=sh.querySelector('#camRec'),vid=sh.querySelector('#camVid'),ov=sh.querySelector('#camStop');
   if(!sv)return;
   sv.onclick=async()=>{try{RT.camStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
-    vid.srcObject=RT.camStream;rv.disabled=false;sv.textContent='Camera on'}catch(e){toast('Camera unavailable: '+e.message,'alert')}};
+    RT.camStream.getVideoTracks().forEach(t=>t.addEventListener('ended',syncCamUI));
+    syncCamUI()}catch(e){toast('Camera unavailable: '+e.message,'alert');syncCamUI()}};
+  if(ov)ov.onclick=()=>{stopCam();toast('Camera off.','good')};
   rv.onclick=()=>{if(RT.camRec){RT.camRec.stop();return}
     RT.camChunks=[];RT.camRec=new MediaRecorder(RT.camStream);
     RT.camRec.ondataavailable=e=>RT.camChunks.push(e.data);
     RT.camRec.onstop=()=>{const url=URL.createObjectURL(new Blob(RT.camChunks,{type:'video/webm'}));
       const dl=sh.querySelector('#camDl');if(dl)dl.innerHTML=`<a class="btn small green" href="${url}" download="faradeck-clip-${Date.now()}.webm">⬇ Download clip</a>`;
-      rv.textContent='● Record clip';RT.camRec=null;addFeed('Dashcam incident clip recorded (on this device).','info')};
+      rv.textContent='● Record clip';RT.camRec=null;addFeed('Dashcam incident clip recorded (on this device).','info');syncCamUI()};
     RT.camRec.start();rv.textContent='⏹ Stop & save';setTimeout(()=>{if(RT.camRec)RT.camRec.stop()},30000)};
+  syncCamUI();
 }
 
 /* ================= MEDIA ================= */
@@ -1061,7 +1086,7 @@ const MARKETS=[ // [city, lat, lng, [[callsign, network, url],...]]
  ['San Antonio',29.42,-98.49,[['KSAT 12','ABC','https://www.ksat.com/'],['KENS 5','CBS','https://www.kens5.com/'],['WOAI News 4','NBC','https://news4sanantonio.com/'],['KABB FOX 29','FOX','https://foxsanantonio.com/']]],
  ['Los Angeles',34.05,-118.24,[['ABC7 KABC','ABC','https://abc7.com/'],['NBC4 KNBC','NBC','https://www.nbclosangeles.com/'],['KTLA 5','CW','https://ktla.com/'],['FOX 11 KTTV','FOX','https://www.foxla.com/']]],
  ['Seattle',47.61,-122.33,[['KING 5','NBC','https://www.king5.com/'],['KIRO 7','CBS','https://www.kiro7.com/'],['KOMO 4','ABC','https://komonews.com/'],['FOX 13 KCPQ','FOX','https://www.fox13seattle.com/']]]];
-let mediaTab='radio',radioList=[],radioState=null;
+let mediaTab='radio',radioList=[],noaaList=[],radioState=null;
 function nearestMarket(pos){
   if(!pos)return MARKETS[0];let best=1e9,bm=MARKETS[0];
   MARKETS.forEach(m=>{const d=havMi([pos.lat,pos.lng],[m[1],m[2]]);if(d<best){best=d;bm=m}});return bm}
@@ -1114,7 +1139,7 @@ async function renderRadio(body,pos){
     <div class="sec-label">NOAA Weather Radio</div><div id="rNoaa"><div class="empty-note">Loading NOAA streams…</div></div>
     <div class="sec-label">Stations</div><div id="rList"><div class="empty-note">Loading stations…</div></div>
     <div class="sec-label">★ Favorites</div><div id="rFavs"></div>`;
-  const drawFavs=()=>{const favs=radioList.filter(s=>S.radioFavs.includes(s.stationuuid));
+  const drawFavs=()=>{const favs=[...radioList,...noaaList].filter(s=>S.radioFavs.includes(s.stationuuid));
     body.querySelector('#rFavs').innerHTML=favs.length?favs.map(stationHTML).join(''):'<div class="empty-note">Star a station to pin it here.</div>';
     bindStations(body)};
   const RB_HOSTS=['de1.api.radio-browser.info','de2.api.radio-browser.info','all.api.radio-browser.info'];
@@ -1124,11 +1149,12 @@ async function renderRadio(body,pos){
   const load=async(state)=>{
     try{
       const [a,b]=await Promise.all([
-        rbFetch(`/json/stations/search?state=${encodeURIComponent(state)}&country=${encodeURIComponent('United States of America')}&order=votes&reverse=true&limit=28&hidebroken=true`),
+        rbFetch(`/json/stations/search?state=${encodeURIComponent(state)}&countrycode=US&order=votes&reverse=true&limit=28&hidebroken=true`),
         rbFetch(`/json/stations/search?tag=noaa&order=votes&reverse=true&limit=8&hidebroken=true`).catch(()=>[])]);
-      radioList=a.filter(s=>s.url_resolved||s.url);
+      radioList=a.map(normStation).filter(Boolean);
+      noaaList=(b||[]).map(normStation).filter(Boolean);
       body.querySelector('#rList').innerHTML=radioList.length?radioList.map(stationHTML).join(''):'<div class="empty-note">No playable stations found for that state.</div>';
-      body.querySelector('#rNoaa').innerHTML=(b&&b.length)?b.map(stationHTML).join(''):'<div class="empty-note">NOAA streams unavailable right now.</div>';
+      body.querySelector('#rNoaa').innerHTML=noaaList.length?noaaList.map(stationHTML).join(''):'<div class="empty-note">NOAA streams unavailable right now.</div>';
       bindStations(body);drawFavs();
     }catch(e){body.querySelector('#rList').innerHTML='<div class="empty-note">Radio directory unreachable — check connection.</div>';
       const nn=body.querySelector('#rNoaa');if(nn)nn.innerHTML='<div class="empty-note">NOAA streams unavailable right now.</div>'}
@@ -1136,10 +1162,33 @@ async function renderRadio(body,pos){
   body.querySelector('#rLoad').onclick=()=>load(body.querySelector('#rState').value);
   load(myState);
 }
+/* Directory search must use countrycode=US: Radio Browser's country name is
+   "The United States Of America", so country=<name> matched nothing and the
+   state list came back empty for every state (diagnosed 2026-12-27).
+   Streams: this page is HTTPS, and iOS blocks plain-http audio as mixed
+   content — silently. Most hosts serve the identical stream over https
+   (verified by curl), so upgrade http→https up front; whatever still fails
+   gets an honest per-station state below instead of failing in silence. */
+function rbPlayUrl(s){
+  let u=((s&&(s.url_resolved||s.url))||'').trim();if(!u)return '';
+  if(u.startsWith('http://'))u='https://'+u.slice(7);
+  return u;
+}
+function normStation(s){const u=rbPlayUrl(s);return u?{...s,playUrl:u}:null}
+const radioStat={}; // playUrl -> 'blocked' | 'error' — per-station failure state, painted into its row
+function statText(why){return why==='blocked'?'⚠ Can\'t play here — HTTP-only station; its secure stream didn\'t answer, and plain HTTP is blocked on this page.':'⚠ Station unreachable — stream didn\'t answer. Tap another station.'}
+function paintStationStat(url){
+  const why=radioStat[url];
+  $$('.station').forEach(row=>{const b=row.querySelector('[data-play]');if(!b||b.dataset.play!==url)return;
+    const el=row.querySelector('.sstat');if(!el)return;
+    if(why){el.textContent=statText(why);el.classList.remove('hidden')}else{el.textContent='';el.classList.add('hidden')}});
+}
 function stationHTML(s){
-  const url=s.url_resolved||s.url;const fav=S.radioFavs.includes(s.stationuuid);
+  const url=s.playUrl||rbPlayUrl(s);const fav=S.radioFavs.includes(s.stationuuid);
+  const why=radioStat[url];
   return `<div class="station"><button class="play-btn" data-play="${esc(url)}" data-name="${esc(s.name)}">▶</button>
-    <div class="sm"><div class="sn">${esc(s.name)}</div><div class="ss">${esc(s.state||s.country||'')} ${s.bitrate?'• '+s.bitrate+' kbps':''} ${s.tags?'• '+esc(String(s.tags).split(',').slice(0,3).join(', ')):''}</div></div>
+    <div class="sm"><div class="sn">${esc(s.name)}</div><div class="ss">${esc(s.state||s.country||'')} ${s.bitrate?'• '+s.bitrate+' kbps':''} ${s.tags?'• '+esc(String(s.tags).split(',').slice(0,3).join(', ')):''}</div>
+    <div class="sstat${why?'':' hidden'}">${why?statText(why):''}</div></div>
     <button class="fav-btn ${fav?'on':''}" data-fav="${s.stationuuid}">★</button>
     <button class="fav-btn" data-send="${esc(url)}" data-sname="${esc(s.name)}" title="Send to driver">➤</button></div>`;
 }
@@ -1158,17 +1207,32 @@ function bindStations(root){
       if(code===S.settings.myCode)onRemoteMsg(code,{type:'media',kind:'radio',name:b.dataset.sname,url:b.dataset.send});
       closeModal();toast('Sent to driver.','good')})});
 }
+let npUrl='',npHttp=false,npSubText='Radio';
+function failStation(url){
+  if(!url||npUrl!==url||radioStat[url])return; // stale attempt, or already reported
+  radioStat[url]=npHttp?'blocked':'error';
+  paintStationStat(url);
+  $('#npSub').textContent=npHttp?'HTTP-only station — secure stream unavailable':'Couldn\'t play — station unreachable';
+  toast(npHttp?'That station is HTTP-only — blocked on this secure page.':'That stream would not play — station unreachable.','alert');
+}
 function playRadio(url,name,sub){
   const a=$('#radioPlayer');
+  npHttp=/^http:\/\//i.test(url||'');
+  if(npHttp)url='https://'+url.slice(7); // try the secure form of the same stream first
   if(a.src===url&&!a.paused){a.pause();updateNp();return}
-  a.src=url;a.play().catch(()=>toast('That stream would not play.','alert'));
-  $('#npName').textContent=name;$('#npSub').textContent=sub||'Radio';
+  npUrl=url;npSubText=sub||'Radio';
+  if(radioStat[url]){delete radioStat[url];paintStationStat(url)}
+  a.src=url;
+  const p=a.play();if(p&&p.catch)p.catch(()=>failStation(url));
+  $('#npName').textContent=name;$('#npSub').textContent=npSubText;
   $('#npBar').classList.remove('hidden');updateNp();
 }
 function updateNp(){const a=$('#radioPlayer');$('#npToggle').textContent=a.paused?'▶':'❚❚'}
 $('#npToggle').onclick=()=>{const a=$('#radioPlayer');a.paused?a.play():a.pause();updateNp()};
-$('#npStop').onclick=()=>{const a=$('#radioPlayer');a.pause();a.removeAttribute('src');a.load();$('#npBar').classList.add('hidden')};
+$('#npStop').onclick=()=>{const a=$('#radioPlayer');npUrl='';a.pause();a.removeAttribute('src');a.load();$('#npBar').classList.add('hidden')};
 $('#radioPlayer').addEventListener('play',updateNp);$('#radioPlayer').addEventListener('pause',updateNp);
+$('#radioPlayer').addEventListener('error',()=>{const a=$('#radioPlayer');if(!a.paused&&!a.ended&&a.readyState>2)return;failStation(npUrl)});
+$('#radioPlayer').addEventListener('playing',()=>{if(npUrl&&radioStat[npUrl]){delete radioStat[npUrl];paintStationStat(npUrl);$('#npSub').textContent=npSubText}});
 
 /* ================= GARAGE ================= */
 function viewGarage(sh){

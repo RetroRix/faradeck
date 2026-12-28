@@ -240,6 +240,7 @@ body.night .chip.active{background:var(--red);border-color:var(--red)}
 .station .sm{flex:1;min-width:0}
 .station .sn{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .station .ss{font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.station .sstat{font-size:11.5px;color:var(--amb);margin-top:3px;line-height:1.35}
 .play-btn{width:36px;height:36px;border-radius:50%;border:1px solid var(--line-strong);background:rgba(87,200,255,.13);color:var(--ink);flex:0 0 auto;font-size:13px}
 .fav-btn{background:none;border:none;color:var(--faint);font-size:16px;flex:0 0 auto}
 .fav-btn.on{color:var(--amb)}
