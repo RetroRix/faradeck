@@ -2,7 +2,7 @@
    Live data is always cross-origin (map tiles, MQTT, Nominatim, Radio
    Browser, weather radar) and is NEVER cached or served by the SW;
    the app itself labels stale data honestly in its UI. */
-const CACHE = 'faradeck-shell-v2';
+const CACHE = 'faradeck-shell-v3';
 const SHELL = ['./', './index.html', './style.css', './app.js',
   './vendor/leaflet.css', './vendor/leaflet.js', './vendor/mqtt.min.js',
   './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-512-maskable.png'];
