@@ -797,53 +797,101 @@ async function getRoute(a,b){
 }
 
 /* ================= PLACE AUTOCOMPLETE =================
-   Live Nominatim suggestions under a place input. The dropdown lives on
-   <body> (position:fixed) so sheet re-renders can't destroy it and the
-   sheet's overflow can't clip it. Picking a row fills the input and,
-   for the trip form, stores the coordinates so filing skips geocoding. */
-let acDrop=null,acInput=null,acTimer=null,acSeq=0;
-function acClose(){if(acDrop){acDrop.remove();acDrop=null}acInput=null}
-function acPosition(){
-  if(!acDrop||!acInput)return;
-  if(!acInput.isConnected){acClose();return}
-  const r=acInput.getBoundingClientRect();
-  const left=Math.max(6,Math.min(r.left,innerWidth-r.width-6));
-  acDrop.style.left=left+'px';acDrop.style.width=r.width+'px';
-  const dh=acDrop.offsetHeight||160;
-  if(r.bottom+4+dh<=innerHeight-6)acDrop.style.top=(r.bottom+4)+'px';
-  else acDrop.style.top=Math.max(6,r.top-4-dh)+'px';
+   Live Nominatim suggestions under a place input. The dropdown renders
+   IN FLOW inside a wrapper (.ac-wrap) around the input, so it is glued
+   directly under its field and scrolls with the form — the old body-level
+   position:fixed panel detached from the field on iOS when the keyboard
+   shifted the visual viewport (results rendered at the top of the sheet).
+   An open session is keyed by input id (acSess): if a sheet re-render
+   replaces the field mid-search, attachAutocomplete() on the fresh
+   element restores the query text, focus and current results. Results
+   are biased to the user's area (viewbox; locally bounded first, then a
+   widened fallback) and rows are composed from the structured address,
+   not raw display_name segments. Picking a row fills the input and, for
+   the trip form, stores the coordinates so filing skips geocoding. */
+let acDrop=null,acInput=null,acTimer=null,acSeq=0,acSess=null;
+function acClose(){acSeq++;if(acDrop){acDrop.remove();acDrop=null}acInput=null;acSess=null}
+function acWrapOf(input){
+  const p=input.parentElement;
+  if(p&&p.classList&&p.classList.contains('ac-wrap'))return p;
+  const w=document.createElement('div');w.className='ac-wrap';
+  input.parentNode.insertBefore(w,input);w.appendChild(input);return w;
 }
-function acShow(input,rows,cb){
-  acClose();acInput=input;
+function acRowParts(r){
+  const a=r.address||{};const segs=(r.display_name||'').split(',').map(s=>s.trim()).filter(Boolean);
+  let title=(r.name||'').trim();
+  if(!title){const hn=(a.house_number||'').trim(),road=(a.road||'').trim();
+    if(hn||road)title=(hn+' '+road).trim()}
+  if(!title)title=segs[0]||'';
+  const city=a.city||a.town||a.village||a.hamlet||a.county||'';
+  const bits=[city,a.state||'',a.country||''].filter(Boolean);
+  let sub=bits.join(', ');
+  if(!sub||sub===title)sub=segs.slice(1).join(', ');
+  return{title,sub};
+}
+function acShow(input,rows,cb,q){
+  if(acDrop){acDrop.remove();acDrop=null}
+  acInput=input;acSess={id:input.id||'',rows,cb,q:q!=null?q:input.value};
   const d=document.createElement('div');d.className='ac-drop glass';acDrop=d;
   if(rows===null)d.innerHTML='<div class="ac-row ac-none">Place search unavailable</div>';
   else if(!rows.length)d.innerHTML='<div class="ac-row ac-none">No matches</div>';
-  else d.innerHTML=rows.map((r,i)=>{const parts=r.display_name.split(',');
-    const rest=parts.slice(1).join(',').trim();
-    return `<button type="button" class="ac-row" data-ac="${i}"><span class="ac-main">${esc(parts[0])}</span>${rest?`<span class="ac-sub">${esc(rest)}</span>`:''}</button>`}).join('');
-  document.body.appendChild(d);
+  else d.innerHTML=rows.map((r,i)=>{const p=acRowParts(r);
+    return `<button type="button" class="ac-row" data-ac="${i}"><span class="ac-main">${esc(p.title)}</span>${p.sub?`<span class="ac-sub">${esc(p.sub)}</span>`:''}</button>`}).join('');
+  acWrapOf(input).appendChild(d);
   d.querySelectorAll('[data-ac]').forEach(b=>b.addEventListener('pointerdown',e=>{
     e.preventDefault();
     const r=rows[+b.dataset.ac];if(!r)return;
+    const p=acRowParts(r);
+    const nm=p.title&&p.sub?p.title+', '+p.sub.split(',')[0]:r.display_name.split(',').slice(0,2).join(',');
     input.value=r.display_name;acClose();input.focus();
-    if(cb&&cb.onPick)cb.onPick({lat:+r.lat,lng:+r.lon,
-      name:r.display_name.split(',').slice(0,2).join(','),display:r.display_name});
+    if(cb&&cb.onPick)cb.onPick({lat:+r.lat,lng:+r.lon,name:nm,display:r.display_name});
   }));
-  acPosition();
+}
+function acCentre(){
+  if(RT.myPos)return[RT.myPos.lat,RT.myPos.lng];
+  try{if(typeof map!=='undefined'&&map&&map.getCenter){const c=map.getCenter();return[c.lat,c.lng]}}catch(e){}
+  return null;
+}
+async function acFetch(q,extra){
+  const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&addressdetails=1'+extra+'&q='+encodeURIComponent(q),
+    {headers:{'Accept':'application/json'}});
+  const j=await r.json();return Array.isArray(j)?j:null;
 }
 async function acSearch(input,q,cb){
   const seq=++acSeq;let rows=null;
   try{
-    const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q='+encodeURIComponent(q),
-      {headers:{'Accept':'application/json'}});
-    rows=await r.json();
+    const c=acCentre();
+    if(c){
+      // Bias to the user's area: ±1.2° lon / ±0.8° lat around them (or
+      // the map centre). Locally bounded first so a partial street
+      // address resolves to the street on their side of town…
+      const vb='&viewbox='+(c[1]-1.2)+','+(c[0]+0.8)+','+(c[1]+1.2)+','+(c[0]-0.8);
+      rows=await acFetch(q,vb+'&bounded=1');
+      if(rows&&!rows.length){
+        // …and only if the area has no match, widen — as a preference,
+        // kept to the US when the user is in the US region so a garbled
+        // partial can't surface a foreign namesake (an El Paso "Saint
+        // ro" matched a St. Petersburg riverbank named "Ro").
+        const inUS=c[0]>=15&&c[0]<=75&&c[1]>=-180&&c[1]<=-60;
+        try{rows=await acFetch(q,vb+'&bounded=0'+(inUS?'&countrycodes=us':''))}catch(e){/* keep the local (empty) result */}
+      }
+    }else rows=await acFetch(q,'');
+    if(rows){const seen=new Set();
+      rows=rows.filter(r=>r.display_name&&!seen.has(r.display_name)&&seen.add(r.display_name))}
   }catch(e){rows=null}
-  if(seq!==acSeq||document.activeElement!==input||!input.isConnected)return;
-  acShow(input,rows,cb);
+  if(seq!==acSeq)return;
+  // The sheet may have re-rendered mid-search, replacing the field:
+  // land the results on the live element for the same field id.
+  let target=input;
+  if(!input.isConnected&&input.id)target=document.getElementById(input.id);
+  if(!target||!target.isConnected)return;
+  if(document.activeElement!==target&&document.activeElement!==input)return;
+  acShow(target,rows,cb,q);
 }
 function attachAutocomplete(input,cb){
   if(!input||input.dataset.acBound)return;input.dataset.acBound='1';
   input.setAttribute('autocomplete','off');
+  acWrapOf(input);
   input.addEventListener('input',()=>{
     if(cb&&cb.onType)cb.onType();
     const q=input.value.trim();clearTimeout(acTimer);
@@ -852,11 +900,16 @@ function attachAutocomplete(input,cb){
   });
   input.addEventListener('keydown',e=>{if(e.key==='Escape')acClose()});
   input.addEventListener('blur',()=>setTimeout(()=>{if(acInput===input)acClose()},180));
+  // A sheet re-render replaced this field while a search session was
+  // open on it: restore the query text, focus and current results onto
+  // the fresh element so the dropdown survives the re-render.
+  if(acSess&&input.id&&acSess.id===input.id){
+    if(!input.value&&acSess.q)input.value=acSess.q;
+    if(input.value.trim().length>=2){acShow(input,acSess.rows,cb,acSess.q);input.focus()}
+  }
 }
 document.addEventListener('pointerdown',e=>{
   if(acDrop&&acInput&&!acDrop.contains(e.target)&&e.target!==acInput)acClose()},true);
-document.addEventListener('scroll',()=>{if(acDrop)acPosition()},true);
-window.addEventListener('resize',()=>{if(acDrop)acPosition()});
 
 /* ================= TRIPS ================= */
 function tripRow(tr){

@@ -112,8 +112,9 @@ input,select,textarea{font-family:var(--font)}
 .inp,select.inp,textarea.inp{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);
   background:rgba(0,0,0,.35);color:var(--ink);font-size:14px;outline:none}
 .inp:focus{border-color:var(--sky)}
-/* place autocomplete dropdown (lives on <body>, above sheet + tab bar) */
-.ac-drop{position:fixed;z-index:850;max-height:38dvh;overflow-y:auto;overscroll-behavior:contain;
+/* place autocomplete dropdown (in-flow inside .ac-wrap, glued under its field) */
+.ac-wrap{display:block}
+.ac-drop{margin-top:4px;max-height:38dvh;overflow-y:auto;overscroll-behavior:contain;
   border-radius:12px;padding:5px;display:flex;flex-direction:column}
 .ac-row{display:block;width:100%;text-align:left;background:none;border:none;border-bottom:1px solid var(--line);
   padding:10px 11px;color:var(--ink);font:inherit;font-size:13.5px;cursor:pointer;border-radius:7px}
