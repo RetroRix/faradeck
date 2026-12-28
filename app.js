@@ -105,6 +105,11 @@ const DEMO_CFG={'FD-DAD01':{route:DAD_ROUTE,p:0.44,loopMin:16,base:66,driver:'Da
   'FD-ROB02':{route:ROB_ROUTE,p:0.30,loopMin:8,base:58,driver:'Robert',pingpong:true},
   'FD-DOL03':{route:DOL_ROUTE,p:1,loopMin:9,base:0,driver:'Dolores',ended:true}};
 for(const code in DEMO_CFG)RT.demo[code]={...DEMO_CFG[code],dir:1,spd:DEMO_CFG[code].base,lastT:Date.now()-4000,trail:[]};
+// A demo driver removed in an earlier session stays removed: RT.demo is
+// rebuilt from the static DEMO_CFG on every load, so prune any demo code
+// that no longer has a person record — no ghost engine, trail or marker.
+// (This also keeps the Garage's remove-demo-data effective across reloads.)
+if(S.people)for(const code in RT.demo)if(!S.people.find(p=>p.code===code))delete RT.demo[code];
 
 /* helpers bound to state */
 const myVehicle=()=>S.vehicles.find(v=>!v.is_demo)||S.vehicles[0];
@@ -114,20 +119,22 @@ function spdUnit(){return S.settings.units==='kmh'?'km/h':'mph'}
 function cvSpd(mph){return S.settings.units==='kmh'?mph*1.60934:mph}
 function fmtSpd(mph){return Math.round(cvSpd(mph||0))}
 function liveStatusOf(code){
-  if(isDemoCode(code))return RT.demo[code].ended?'ENDED':'LIVE';
+  // RT.demo[code] can be gone while a kept trip still names the code
+  // (driver removed, trips kept) — fall through to OFFLINE then.
+  if(isDemoCode(code)&&RT.demo[code])return RT.demo[code].ended?'ENDED':'LIVE';
   if(code===S.settings.myCode)return RT.myPos?((Date.now()-RT.myPos.t<60000)?'LIVE':'STALE'):'OFFLINE';
   const w=RT.watch[code];if(!w||!w.pos)return'OFFLINE';
   if(w.ended)return'ENDED';return(Date.now()-w.pos.t>60000)?'STALE':'LIVE'}
 function posOf(code){
   if(code===S.settings.myCode)return RT.myPos;
-  if(isDemoCode(code)){const d=RT.demo[code];const p=posAlong(d.route,d.p);
+  if(isDemoCode(code)&&RT.demo[code]){const d=RT.demo[code];const p=posAlong(d.route,d.p);
     return{lat:p.lat,lng:p.lng,spd:d.ended?0:d.spd,hdg:p.hdg,t:d.lastT,code}}
   const w=RT.watch[code];return w?w.pos:null}
 function tripOf(code){return S.trips.find(tr=>tr.code===code)}
 function tripProgress(tr){
   if(!tr)return 0;
   if(tr.status==='arrived')return 1;
-  if(isDemoCode(tr.code))return RT.demo[tr.code].p;
+  if(isDemoCode(tr.code)&&RT.demo[tr.code])return RT.demo[tr.code].p;
   const pos=posOf(tr.code);if(!pos||!tr.route)return tr.progress||0;
   // nearest-point progress along route coords
   let best=1e9,bi=0;tr.route.coords.forEach((c,i)=>{const d=havMi([pos.lat,pos.lng],c);if(d<best){best=d;bi=i}});
@@ -644,6 +651,7 @@ function updateFocusCard(){
       <button class="btn small" onclick="focusOnMap('${code}')">◎ Center</button>
       <button class="btn small" onclick="S.view='dash';S.tab='dash';syncTabs();renderSheet()">◉ Dashboard</button>
       ${code!==S.settings.myCode?`<button class="btn small" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${pos?pos.lat+','+pos.lng:''}')">Directions to them</button>`:''}
+      ${p&&code!==S.settings.myCode?`<button class="btn small danger" onclick="confirmRemoveDriver('${p.id}')">Remove driver</button>`:''}
     </div>`;
 }
 function focusOnMap(code){closeSpot();const pos=posOf(code);if(pos&&window.map)map.flyTo([pos.lat,pos.lng],Math.max(map.getZoom(),11))}
@@ -1129,6 +1137,50 @@ function watchCode(code){
   setTimeout(()=>{if(!posOf(code))toast('No signal from '+code+' yet — they may not be driving.','alert')},9000);
 }
 
+/* ---------- remove a driver ---------- */
+// A driver's trips: seeded trips carry personId, filed trips carry the
+// driver's code (personId is null on those) — match on either.
+function tripsOfDriver(p){return S.trips.filter(tr=>tr.personId===p.id||tr.code===p.code)}
+function confirmRemoveDriver(personId){
+  const p=S.people.find(x=>x.id===personId);if(!p)return;
+  if(p.code===S.settings.myCode){toast('That is your own entry — it cannot be removed.','alert');return}
+  const n=tripsOfDriver(p).length;
+  showModal(`<h3>Remove ${esc(p.name)}?${p.is_demo?' <span class="pill demo">DEMO</span>':''}</h3>
+  <p style="color:var(--dim);font-size:13.5px;line-height:1.55">Faradeck will stop following code <span class="kbd">${esc(p.code)}</span> and remove ${esc(p.name)} from your People list and the map.
+  ${n?`<br><br>${esc(p.name)} has <b style="color:var(--ink)">${n} filed trip${n===1?'':'s'}</b>. You can delete those trips too, or keep them — kept trips stay in your Trips list under the name “${esc(p.name)}” as plain history, but nothing will track that code live anymore.`
+     :`<br><br>${esc(p.name)} has no filed trips, so nothing else is affected.`}</p>
+  <div class="btnrow" style="margin-top:14px">
+    ${n?`<button class="btn danger" onclick="doRemoveDriver('${p.id}',true)">Remove driver &amp; ${n} trip${n===1?'':'s'}</button>
+    <button class="btn" onclick="doRemoveDriver('${p.id}',false)">Keep the trips, remove the driver</button>`
+       :`<button class="btn danger" onclick="doRemoveDriver('${p.id}',true)">Remove driver</button>`}
+    <button class="btn ghost" onclick="closeModal()">Cancel</button>
+  </div>`);
+}
+function doRemoveDriver(personId,withTrips){
+  const p=S.people.find(x=>x.id===personId);if(!p)return;
+  if(p.code===S.settings.myCode)return; // your own entry is never removable
+  const code=p.code,name=p.name;
+  const mine=tripsOfDriver(p);
+  if(withTrips){const ids=new Set(mine.map(tr=>tr.id));
+    S.trips=S.trips.filter(tr=>!ids.has(tr.id));
+    if(ids.has(S.selTrip))S.selTrip=null}
+  else mine.forEach(tr=>{tr.personId=null}); // kept trips: driver name stays as plain text; the code is no longer tracked
+  S.people=S.people.filter(x=>x.id!==personId);
+  if(S.selPerson===personId)S.selPerson=null;
+  // tear down the live link: unsubscribe, drop watch state + demo runtime,
+  // and pull the marker and breadcrumb trail off the map
+  if(RT.mqtt&&RT.mqttOn){try{RT.mqtt.unsubscribe(`faradeck/${code}/pos`);RT.mqtt.unsubscribe(`faradeck/${code}/event`)}catch(e){}}
+  delete RT.watch[code];
+  if(RT.demo[code])delete RT.demo[code];
+  if(window.map){if(markers[code]){map.removeLayer(markers[code]);delete markers[code]}
+    if(trailLines[code]){map.removeLayer(trailLines[code]);delete trailLines[code]}}
+  if(S.focusCode===code)S.focusCode=S.settings.myCode; // focus falls back to You
+  save();closeModal();
+  refreshMarkers();updateCounters();updateFocusCard();
+  if(S.view!=='map')renderSheet();
+  toast(withTrips?`Removed ${name} and their trips.`:`Removed ${name}.`,'good');
+}
+
 /* ================= PEOPLE / CARE ================= */
 function viewPeople(sh){
   const sel=S.people.find(p=>p.id===S.selPerson);
@@ -1138,7 +1190,8 @@ function viewPeople(sh){
     <div class="avatar">${esc(p.name.slice(0,2).toUpperCase())}</div>
     <div class="lm"><div class="lt">${esc(p.name)} ${p.is_demo?'<span class="pill demo">DEMO</span>':''}</div>
     <div class="ls">${esc(statusSentence(p.code))}</div></div>
-    <div class="lr"><span class="pill ${st==='LIVE'?'live':st==='STALE'?'stale':'ended'}">${st}</span></div></div>`}).join('')}
+    <div class="lr"><span class="pill ${st==='LIVE'?'live':st==='STALE'?'stale':'ended'}">${st}</span></div>
+    ${p.code!==S.settings.myCode?`<button class="btn small danger" data-rmdriver="${p.id}" title="Remove driver">✕</button>`:''}</div>`}).join('')}
   ${sel?personDetailHTML(sel):''}
   <div class="sec-label">Geofences</div>
   ${S.fences.map(f=>`<div class="lrow"><div class="lm"><div class="lt">⌂ ${esc(f.name)}</div><div class="ls">${fmtMi(f.rMi)} mi radius</div></div>
@@ -1156,6 +1209,8 @@ function viewPeople(sh){
     const p=S.people.find(x=>x.id===S.selPerson);if(p)S.focusCode=p.code;renderSheet();refreshMarkers()});
   sh.querySelectorAll('[data-delfence]').forEach(b=>b.onclick=e=>{e.stopPropagation();
     S.fences=S.fences.filter(f=>f.id!==b.dataset.delfence);save();renderSheet();refreshMarkers()});
+  sh.querySelectorAll('[data-rmdriver]').forEach(b=>b.onclick=e=>{e.stopPropagation();
+    confirmRemoveDriver(b.dataset.rmdriver)});
   sh.querySelectorAll('[data-rule]').forEach(c=>c.onchange=()=>{S.settings.rules[c.dataset.rule]=c.checked;save();toast('Alert rules updated.','good')});
   const rs=$('#ruleSpd');if(rs)rs.onchange=()=>{S.settings.overspeed=+rs.value||75;save()};
   const ga=$('#gfAdd');if(ga)ga.onclick=()=>{const pos=RT.myPos||posOf(S.focusCode);
@@ -1175,6 +1230,7 @@ function personDetailHTML(p){
     <button class="btn small" onclick="focusOnMap('${p.code}')">◎ Center</button>
     ${pos?`<button class="btn small" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${pos.lat},${pos.lng}')">Directions to them</button>`:''}
     <button class="btn small" onclick="S.focusCode='${p.code}';S.view='dash';S.tab='dash';syncTabs();renderSheet()">◉ Their dashboard</button>
+    ${p.code!==S.settings.myCode?`<button class="btn small danger" onclick="confirmRemoveDriver('${p.id}')">Remove driver</button>`:''}
   </div>
   <div class="sec-label">Send to ${esc(p.name)}</div>
   <div class="row"><input class="inp" id="cmNote" placeholder="Quick note (read aloud on their end)"><button class="btn" id="cmNoteGo" style="flex:0 0 auto">Send</button></div>
