@@ -109,8 +109,13 @@ input,select,textarea{font-family:var(--font)}
 .btn.small{padding:6px 10px;font-size:12px;border-radius:8px}
 .btn.block{width:100%}
 .btn:disabled{opacity:.45;cursor:not-allowed}
+/* font-size must stay >=16px on every text-entry control: iOS Safari
+   auto-zooms (and pans) the page when a focused input renders text
+   smaller than 16px, the zoom does not reliably release afterwards,
+   and the panned page clips the sheet's left edge until the app is
+   restarted. Do not lower this. */
 .inp,select.inp,textarea.inp{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);
-  background:rgba(0,0,0,.35);color:var(--ink);font-size:14px;outline:none}
+  background:rgba(0,0,0,.35);color:var(--ink);font-size:16px;outline:none}
 .inp:focus{border-color:var(--sky)}
 /* place autocomplete dropdown (in-flow inside .ac-wrap, glued under its field) */
 .ac-wrap{display:block}
@@ -125,7 +130,7 @@ input,select,textarea{font-family:var(--font)}
 .ac-row.ac-none{color:var(--dim);cursor:default;font-size:12.5px}
 .ac-row.ac-none:hover{background:none}
 label.flab{display:block;font-size:11px;letter-spacing:.1em;color:var(--dim);text-transform:uppercase;margin:10px 0 5px;font-weight:600}
-.row{display:flex;gap:8px}.row>*{flex:1}
+.row{display:flex;gap:8px}.row>*{flex:1;min-width:0} /* min-width:0 lets the two-column form cells actually shrink to their flex share instead of forcing the sheet wider than the phone */
 .btnrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 
 /* tiles */
@@ -289,7 +294,7 @@ body.rail-open #railTab{right:212px;color:var(--sky)}
   transform:translateY(-50%) translateX(110%);transition:transform .28s ease;
   border-radius:14px 0 0 14px;border-right:none;padding:12px 11px}
 body.rail-open #layerRail{transform:translateY(-50%) translateX(0)}
-#layerRail .inp{padding:9px 11px;font-size:13.5px}
+#layerRail .inp{padding:9px 11px;font-size:16px} /* 16px floor: iOS focus zoom — see .inp */
 .rail-sec{font-size:10px;letter-spacing:.16em;color:var(--faint);text-transform:uppercase;margin:13px 2px 6px;font-weight:700}
 .rail-sec:first-of-type{margin-top:11px}
 .rail-btn{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:8px 10px;margin-bottom:4px;

@@ -829,7 +829,10 @@ async function getRoute(a,b){
 }
 
 /* ================= PLACE AUTOCOMPLETE =================
-   Live Nominatim suggestions under a place input. The dropdown renders
+   Live place suggestions under an input. Primary source is Photon
+   (prefix-matching autocomplete geocoder); the tiered Nominatim search
+   below is the fallback when Photon errors or its results fail the
+   usefulness gate (see acPhotonUseful). The dropdown renders
    IN FLOW inside a wrapper (.ac-wrap) around the input, so it is glued
    directly under its field and scrolls with the form — the old body-level
    position:fixed panel detached from the field on iOS when the keyboard
@@ -856,7 +859,10 @@ function acRowParts(r){
     if(hn||road)title=(hn+' '+road).trim()}
   if(!title)title=segs[0]||'';
   const city=a.city||a.town||a.village||a.hamlet||a.county||'';
-  const bits=[city,a.state||'',a.country||''].filter(Boolean);
+  // Drop any bit that just repeats the title (a city result's city IS
+  // its title) so the row reads "Las Vegas / Nevada, United States"
+  // and a pick names it "Las Vegas, Nevada", not "Las Vegas, Las Vegas".
+  const bits=[city,a.state||'',a.country||''].filter(b=>b&&b!==title);
   let sub=bits.join(', ');
   if(!sub||sub===title)sub=segs.slice(1).join(', ');
   return{title,sub};
@@ -899,28 +905,83 @@ async function acFetch(q,extra){
     {headers:{'Accept':'application/json'}});
   const j=await r.json();return Array.isArray(j)?j:null;
 }
+/* Nominatim tiered search — now the fallback. Bias to the user's area:
+   ±1.2° lon / ±0.8° lat around them (or the map centre). Locally
+   bounded first so a partial street address resolves to the street on
+   their side of town, and only if the area has no match, widen — kept
+   to the US when the user is in the US region so a garbled partial
+   can't surface a foreign namesake (an El Paso "Saint ro" matched a
+   St. Petersburg riverbank named "Ro"). Returns an array (possibly
+   empty); throws only when the bounded request itself fails. */
+async function acSearchNominatim(q,c){
+  if(!c)return acFetch(q,'');
+  const vb='&viewbox='+(c[1]-1.2)+','+(c[0]+0.8)+','+(c[1]+1.2)+','+(c[0]-0.8);
+  let rows=await acFetch(q,vb+'&bounded=1');
+  if(rows&&!rows.length){
+    const inUS=c[0]>=15&&c[0]<=75&&c[1]>=-180&&c[1]<=-60;
+    try{rows=await acFetch(q,vb+'&bounded=0'+(inUS?'&countrycodes=us':''))}catch(e){/* keep the local (empty) result */}
+  }
+  return rows;
+}
+/* Photon — the primary source. Nominatim's free-text search matches
+   whole tokens only, so a truncated word ranks a literal namesake
+   above the intended place (the owner's "Las vegas neva" returned
+   Neva Ranch Avenue, not Las Vegas). Photon is built for autocomplete:
+   it prefix-matches partial tokens and tolerates typos, biased by the
+   same centre. Its GeoJSON features are normalized into the exact row
+   shape the dropdown already renders ({display_name, name, lat, lon,
+   address{...}}), so both sources paint identically. */
+function acNormalizePhoton(f){
+  const p=(f&&f.properties)||{};const co=(f&&f.geometry&&f.geometry.coordinates)||[];
+  if(co.length<2||!isFinite(+co[0])||!isFinite(+co[1]))return null;
+  const hn=(p.housenumber==null?'':String(p.housenumber)).trim(),st=(p.street||'').trim();
+  const name=(p.name||'').trim();
+  const head=name||(hn+' '+st).trim();if(!head)return null;
+  const parts=[head];
+  [p.city,p.state,p.postcode,p.country].forEach(x=>{x=(x==null?'':String(x)).trim();
+    if(x&&parts.indexOf(x)<0)parts.push(x)});
+  return{display_name:parts.join(', '),name,lat:+co[1],lon:+co[0],
+    address:{house_number:hn,road:st,city:p.city||'',state:p.state||'',country:p.country||''},
+    _pk:p.osm_key||'',_pv:p.osm_value||''};
+}
+async function acFetchPhoton(q,c){
+  let u='https://photon.komoot.io/api/?limit=6&lang=en&q='+encodeURIComponent(q);
+  if(c)u+='&lat='+c[0]+'&lon='+c[1];
+  const r=await fetch(u,{headers:{'Accept':'application/json'}});
+  if(!r.ok)throw new Error('photon '+r.status);
+  const j=await r.json();
+  const feats=j&&Array.isArray(j.features)?j.features:[];
+  const seen=new Set();
+  return feats.map(acNormalizePhoton).filter(x=>x&&!seen.has(x.display_name)&&seen.add(x.display_name));
+}
+/* Photon's weak spot is the mirror of Nominatim's: with no address
+   interpolation, a house-number query can return only far-off fuzzy
+   junk (an El Paso "12117 Montana" came back with hits in Honduras,
+   France, the Netherlands and Colombia). Trust its results only when
+   at least one is a populated/administrative place (city, town,
+   state, … — an isolated_dwelling in Honduras does NOT count) or
+   lands inside the user's area box; otherwise treat the query as
+   unanswered and let Nominatim — which does interpolate house numbers
+   along a street — take it. */
+const AC_PLACE_VALS=['city','town','village','hamlet','suburb','neighbourhood',
+  'neighborhood','borough','state','county','region','country','island',
+  'archipelago','administrative'];
+function acPhotonUseful(rows,c){
+  if(!rows||!rows.length)return false;
+  if(!c)return true;
+  return rows.some(r=>AC_PLACE_VALS.indexOf(r._pv)>=0||
+    (Math.abs(r.lat-c[0])<=0.8&&Math.abs(r.lon-c[1])<=1.2));
+}
 async function acSearch(input,q,cb){
   const seq=++acSeq;let rows=null;
-  try{
-    const c=acCentre();
-    if(c){
-      // Bias to the user's area: ±1.2° lon / ±0.8° lat around them (or
-      // the map centre). Locally bounded first so a partial street
-      // address resolves to the street on their side of town…
-      const vb='&viewbox='+(c[1]-1.2)+','+(c[0]+0.8)+','+(c[1]+1.2)+','+(c[0]-0.8);
-      rows=await acFetch(q,vb+'&bounded=1');
-      if(rows&&!rows.length){
-        // …and only if the area has no match, widen — as a preference,
-        // kept to the US when the user is in the US region so a garbled
-        // partial can't surface a foreign namesake (an El Paso "Saint
-        // ro" matched a St. Petersburg riverbank named "Ro").
-        const inUS=c[0]>=15&&c[0]<=75&&c[1]>=-180&&c[1]<=-60;
-        try{rows=await acFetch(q,vb+'&bounded=0'+(inUS?'&countrycodes=us':''))}catch(e){/* keep the local (empty) result */}
-      }
-    }else rows=await acFetch(q,'');
+  const c=acCentre();
+  try{const pr=await acFetchPhoton(q,c);if(acPhotonUseful(pr,c))rows=pr}
+  catch(e){/* Photon unreachable — fall through to Nominatim */}
+  if(!rows){
+    try{rows=await acSearchNominatim(q,c)}catch(e){rows=null}
     if(rows){const seen=new Set();
       rows=rows.filter(r=>r.display_name&&!seen.has(r.display_name)&&seen.add(r.display_name))}
-  }catch(e){rows=null}
+  }
   if(seq!==acSeq)return;
   // The sheet may have re-rendered mid-search, replacing the field:
   // land the results on the live element for the same field id.
@@ -974,12 +1035,12 @@ function viewTrips(sh){
   <div id="tripDetail">${S.selTrip?tripDetailHTML(S.trips.find(x=>x.id===S.selTrip)):''}</div>
   <div class="rule"></div>
   <div class="sec-label">${t('filetrip')}</div>
-  <label class="flab">Driver name</label><input class="inp" id="tfDriver" value="${esc(RT.tripForm.driver==null?(S.settings.myName==='Me'?'':S.settings.myName):RT.tripForm.driver)}" placeholder="e.g. Dad">
-  <div class="row"><div><label class="flab">From</label><input class="inp" id="tfFrom" value="${esc(RT.tripForm.from)}" placeholder="City, ST"></div>
-  <div><label class="flab">To</label><input class="inp" id="tfTo" value="${esc(RT.tripForm.to)}" placeholder="City, ST"></div></div>
-  <div class="row"><div><label class="flab">Departure</label><input class="inp" id="tfWhen" type="datetime-local" value="${esc(RT.tripForm.when)}"></div>
-  <div><label class="flab">Vehicle</label><select class="inp" id="tfVeh">${S.vehicles.map(v=>`<option value="${v.id}"${v.id===RT.tripForm.veh?' selected':''}>${esc(v.name)}</option>`).join('')}</select></div></div>
-  <div class="btnrow"><button class="btn primary" id="tfGo">File trip & get code</button></div>
+  <label class="flab">Driver name</label><input class="inp" id="tfDriver" tabindex="1" value="${esc(RT.tripForm.driver==null?(S.settings.myName==='Me'?'':S.settings.myName):RT.tripForm.driver)}" placeholder="e.g. Dad">
+  <div class="row"><div><label class="flab">From</label><input class="inp" id="tfFrom" tabindex="2" value="${esc(RT.tripForm.from)}" placeholder="City, ST"></div>
+  <div><label class="flab">To</label><input class="inp" id="tfTo" tabindex="3" value="${esc(RT.tripForm.to)}" placeholder="City, ST"></div></div>
+  <div class="row"><div><label class="flab">Departure</label><input class="inp" id="tfWhen" tabindex="4" type="datetime-local" value="${esc(RT.tripForm.when)}"></div>
+  <div><label class="flab">Vehicle</label><select class="inp" id="tfVeh" tabindex="5">${S.vehicles.map(v=>`<option value="${v.id}"${v.id===RT.tripForm.veh?' selected':''}>${esc(v.name)}</option>`).join('')}</select></div></div>
+  <div class="btnrow"><button class="btn primary" id="tfGo" tabindex="6">File trip & get code</button></div>
   <div class="rule"></div>
   <div class="sec-label">${t('watchcode')}</div>
   <div class="row"><input class="inp" id="wCode" placeholder="FD-XXXXX" style="text-transform:uppercase">
@@ -988,6 +1049,11 @@ function viewTrips(sh){
   sh.querySelectorAll('[data-trip]').forEach(r=>r.onclick=()=>{S.selTrip=r.dataset.trip;
     const tr=S.trips.find(x=>x.id===S.selTrip);if(tr){S.focusCode=tr.code}renderSheet();refreshMarkers()});
   const det=$('#tripDetail');if(det)bindTripDetail(det);
+  // Field order is contractual: Driver → From → To → Departure → Vehicle.
+  // The visual grid pairs From|To and Departure|Vehicle in rows, and the
+  // keyboard's next-field navigation (the iOS accessory chevrons, Tab)
+  // must walk the fields in that order — explicit tabindex 1..6 on the
+  // form pins it, so From's "next" is always To, never Departure.
   // The form renders from RT.tripForm (see tripFormDirty): every keystroke
   // and change is stashed, so even an explicit re-render (trip-row tap,
   // filing) can no longer blank a half-filled form.
