@@ -98,6 +98,7 @@ const RT={myPos:null,myPrev:null,driving:false,driveStart:0,lastPub:0,lastMove:0
   demo:{}, myState:null, myCity:null, lastGeocode:0, lastTown:null, tourTown:null,
   mediaSendTarget:null, camStream:null, camRec:null, camChunks:[], voiceRec:null, voiceChunks:[],
   replay:{playing:false,idx:0,timer:null}, destPrompt:null, tripPick:{from:null,to:null},
+  tripForm:{driver:null,from:'',to:'',when:'',veh:''},
   radar:{on:false,layer:null,path:null,host:null,timer:null,src:null},
   showFences:true, showRoute:true, spot:null, layerTap:0, railTimer:null, renamePlace:null};
 const DEMO_CFG={'FD-DAD01':{route:DAD_ROUTE,p:0.44,loopMin:16,base:66,driver:'Dad'},
@@ -464,10 +465,29 @@ setInterval(()=>{
   refreshMarkers();updateCounters();updateFocusCard();updateFsChip();
   if(hudFull)renderHudFull();
   if(S.view==='dash'&&isDemoCode(S.focusCode))renderSheet();
-  if(S.view==='trips'&&!sheetBusy())renderSheet();
+  if(S.view==='trips'&&!sheetBusy()&&!tripFormDirty())renderSheet();
 },3000);
 function sheetBusy(){const ae=document.activeElement;
-  return !!(ae&&$('#sheet').contains(ae)&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName))}
+  // An open autocomplete session also counts as busy: its field may have
+  // lost focus (iOS drops it on a suggestion tap) while the user is
+  // still mid-pick, and a re-render would tear the dropdown down.
+  return !!((ae&&$('#sheet').contains(ae)&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName))||acSess)}
+/* The trips sheet re-renders from scratch, so a refresh while the file-a-
+   trip form holds anything the user put there — typed text, a picked
+   address, a chosen departure time — wipes it all (the fields render
+   empty). On iOS the address field loses focus the moment a suggestion
+   is tapped (the programmatic focus() in the pick handler does not hold
+   there), sheetBusy() goes false, and the 3 s tick rebuilt the form
+   under the owner mid-entry: the picked address vanished and the
+   departure time he had just set was erased — the "jump + crash" he
+   reported. While the form is dirty the tick leaves it alone; the
+   arrivals board simply refreshes on the next explicit render. */
+function tripFormDirty(){
+  if(RT.tripPick.from||RT.tripPick.to||acSess)return true;
+  const f=RT.tripForm;if(!f)return false;
+  const defDriver=S.settings.myName==='Me'?'':S.settings.myName;
+  return !!((f.driver!=null&&f.driver!==defDriver)||f.from||f.to||f.when);
+}
 
 /* ================= GEOFENCES + RULES ================= */
 const fenceState={};
@@ -672,10 +692,22 @@ function renderSheet(){
   const dashWillShow=S.view==='dash'&&S.settings.preset==='tech'&&S.focusCode===S.settings.myCode;
   if(!dashWillShow&&(RT.camStream||RT.camRec))stopCam();
   const sh=$('#sheet');
+  // A re-render replaces the sheet's DOM, which drops keyboard focus
+  // (and the caret) from whatever field the user was in. Remember the
+  // focused field inside the sheet and hand focus back to its
+  // replacement afterwards, so a render preserves the user's place
+  // instead of moving it.
+  const ae=document.activeElement;
+  const fid=ae&&ae.id&&sh.contains(ae)?ae.id:null;
+  const caret=ae&&typeof ae.selectionStart==='number'?ae.selectionStart:null;
   const views={dash:viewDash,trips:viewTrips,people:viewPeople,garage:viewGarage,media:viewMedia,
     replay:viewReplay,convoy:viewConvoy,parked:viewParked,tour:viewTour,backseat:viewBackseat,camp:viewCamp,passport:viewPassport};
   if(S.view==='map'||!views[S.view]){sh.classList.remove('open');updateFocusCard();return}
-  sh.classList.add('open');views[S.view](sh);updateFocusCard();
+  sh.classList.add('open');views[S.view](sh);
+  if(fid){const n=document.getElementById(fid);
+    if(n&&sh.contains(n)&&n!==document.activeElement){try{n.focus();
+      if(caret!=null&&n.setSelectionRange&&n.tagName==='INPUT'&&n.type==='text')n.setSelectionRange(caret,caret)}catch(e){}}}
+  updateFocusCard();
 }
 function head(title,sub){return `<div class="sheet-head"><div><div class="sheet-title">${esc(title)}</div>
   ${sub?`<div class="sheet-sub">${esc(sub)}</div>`:''}</div></div>`}
@@ -843,8 +875,18 @@ function acShow(input,rows,cb,q){
     const r=rows[+b.dataset.ac];if(!r)return;
     const p=acRowParts(r);
     const nm=p.title&&p.sub?p.title+', '+p.sub.split(',')[0]:r.display_name.split(',').slice(0,2).join(',');
-    input.value=r.display_name;acClose();input.focus();
-    if(cb&&cb.onPick)cb.onPick({lat:+r.lat,lng:+r.lon,name:nm,display:r.display_name});
+    input.value=r.display_name;acClose();
+    // No forced refocus here: on desktop the pointerdown preventDefault
+    // already kept focus in the field, and on iOS a programmatic
+    // focus() from this handler does not restore keyboard focus — the
+    // tap leaves focus on <body> and the keyboard closes over a filled
+    // field, which is the sane end state for a pick. Yanking focus
+    // around (or into some other field) as a pick side effect is what
+    // made the form appear to "jump". A callback that wants focus
+    // somewhere specific (the trip form advancing From → To) does it
+    // itself, inside onPick.
+    if(cb&&cb.onPick){try{cb.onPick({lat:+r.lat,lng:+r.lon,name:nm,display:r.display_name})}
+      catch(err){console.warn('autocomplete onPick failed:',err)}}
   }));
 }
 function acCentre(){
@@ -901,11 +943,14 @@ function attachAutocomplete(input,cb){
   input.addEventListener('keydown',e=>{if(e.key==='Escape')acClose()});
   input.addEventListener('blur',()=>setTimeout(()=>{if(acInput===input)acClose()},180));
   // A sheet re-render replaced this field while a search session was
-  // open on it: restore the query text, focus and current results onto
-  // the fresh element so the dropdown survives the re-render.
+  // open on it: restore the query text and current results onto the
+  // fresh element so the dropdown survives the re-render. Focus is NOT
+  // restored here — renderSheet() hands focus back to whichever field
+  // held it when the render began; forcing it from here yanked focus
+  // back into the search field on unrelated renders.
   if(acSess&&input.id&&acSess.id===input.id){
     if(!input.value&&acSess.q)input.value=acSess.q;
-    if(input.value.trim().length>=2){acShow(input,acSess.rows,cb,acSess.q);input.focus()}
+    if(input.value.trim().length>=2){acShow(input,acSess.rows,cb,acSess.q)}
   }
 }
 document.addEventListener('pointerdown',e=>{
@@ -929,11 +974,11 @@ function viewTrips(sh){
   <div id="tripDetail">${S.selTrip?tripDetailHTML(S.trips.find(x=>x.id===S.selTrip)):''}</div>
   <div class="rule"></div>
   <div class="sec-label">${t('filetrip')}</div>
-  <label class="flab">Driver name</label><input class="inp" id="tfDriver" value="${esc(S.settings.myName==='Me'?'':S.settings.myName)}" placeholder="e.g. Dad">
-  <div class="row"><div><label class="flab">From</label><input class="inp" id="tfFrom" placeholder="City, ST"></div>
-  <div><label class="flab">To</label><input class="inp" id="tfTo" placeholder="City, ST"></div></div>
-  <div class="row"><div><label class="flab">Departure</label><input class="inp" id="tfWhen" type="datetime-local"></div>
-  <div><label class="flab">Vehicle</label><select class="inp" id="tfVeh">${S.vehicles.map(v=>`<option value="${v.id}">${esc(v.name)}</option>`).join('')}</select></div></div>
+  <label class="flab">Driver name</label><input class="inp" id="tfDriver" value="${esc(RT.tripForm.driver==null?(S.settings.myName==='Me'?'':S.settings.myName):RT.tripForm.driver)}" placeholder="e.g. Dad">
+  <div class="row"><div><label class="flab">From</label><input class="inp" id="tfFrom" value="${esc(RT.tripForm.from)}" placeholder="City, ST"></div>
+  <div><label class="flab">To</label><input class="inp" id="tfTo" value="${esc(RT.tripForm.to)}" placeholder="City, ST"></div></div>
+  <div class="row"><div><label class="flab">Departure</label><input class="inp" id="tfWhen" type="datetime-local" value="${esc(RT.tripForm.when)}"></div>
+  <div><label class="flab">Vehicle</label><select class="inp" id="tfVeh">${S.vehicles.map(v=>`<option value="${v.id}"${v.id===RT.tripForm.veh?' selected':''}>${esc(v.name)}</option>`).join('')}</select></div></div>
   <div class="btnrow"><button class="btn primary" id="tfGo">File trip & get code</button></div>
   <div class="rule"></div>
   <div class="sec-label">${t('watchcode')}</div>
@@ -943,10 +988,20 @@ function viewTrips(sh){
   sh.querySelectorAll('[data-trip]').forEach(r=>r.onclick=()=>{S.selTrip=r.dataset.trip;
     const tr=S.trips.find(x=>x.id===S.selTrip);if(tr){S.focusCode=tr.code}renderSheet();refreshMarkers()});
   const det=$('#tripDetail');if(det)bindTripDetail(det);
+  // The form renders from RT.tripForm (see tripFormDirty): every keystroke
+  // and change is stashed, so even an explicit re-render (trip-row tap,
+  // filing) can no longer blank a half-filled form.
+  const stash=(sel,key,evs)=>{const el=$(sel);if(el)(evs||['input']).forEach(ev=>
+    el.addEventListener(ev,()=>{RT.tripForm[key]=el.value}))};
+  stash('#tfDriver','driver');stash('#tfFrom','from');stash('#tfTo','to');
+  stash('#tfWhen','when',['input','change']);stash('#tfVeh','veh',['change']);
   attachAutocomplete($('#tfFrom'),{onType:()=>{RT.tripPick.from=null},
-    onPick:r=>{RT.tripPick.from={lat:r.lat,lng:r.lng,name:r.name,q:r.display}}});
+    onPick:r=>{RT.tripPick.from={lat:r.lat,lng:r.lng,name:r.name,q:r.display};RT.tripForm.from=r.display;
+      // The one deliberate focus move: From is filed, so offer To next.
+      // Focus never advances to the departure field from a pick.
+      const nx=$('#tfTo');if(nx&&!nx.value){try{nx.focus()}catch(e){}}}});
   attachAutocomplete($('#tfTo'),{onType:()=>{RT.tripPick.to=null},
-    onPick:r=>{RT.tripPick.to={lat:r.lat,lng:r.lng,name:r.name,q:r.display}}});
+    onPick:r=>{RT.tripPick.to={lat:r.lat,lng:r.lng,name:r.name,q:r.display};RT.tripForm.to=r.display}});
   $('#tfGo').onclick=async()=>{
     const btn=$('#tfGo');btn.disabled=true;btn.textContent='Routing…';
     try{
@@ -958,12 +1013,17 @@ function viewTrips(sh){
       const route=await getRoute(a,b);
       const driver=$('#tfDriver').value.trim()||'Driver';
       const veh=S.vehicles.find(v=>v.id===$('#tfVeh').value);
-      const when=$('#tfWhen').value?new Date($('#tfWhen').value):new Date();
+      // A datetime-local value can be non-empty yet unparseable in
+      // intermediate states on some pickers; never let an Invalid Date
+      // reach toISOString() (it throws) — fall back to "now".
+      const wv=$('#tfWhen').value;const wd=wv?new Date(wv):new Date();
+      const when=isNaN(wd.getTime())?new Date():wd;
       const code='FD-'+uid().slice(0,5);
       const tr={id:'tr-'+uid(),code,personId:null,driverName:driver,vehicle:veh?veh.name:'',
         fromName:a.name,toName:b.name,route:{coords:route.coords,distMi:route.distMi,durMin:route.durMin},
         departAt:when.toISOString(),plannedMin:Math.round(route.durMin),status:'scheduled',is_demo:0,progress:0,routeSrc:route.src};
       RT.tripPick.from=null;RT.tripPick.to=null;
+      RT.tripForm={driver:null,from:'',to:'',when:'',veh:RT.tripForm.veh};
       S.trips.unshift(tr);
       if(!S.people.find(p=>p.code===code)){S.people.push({id:'p-'+uid(),name:driver,rel:'Trip driver',code,vehicle:veh?veh.id:null,is_demo:0})}
       save();addFeed(`Trip filed: ${driver} → ${b.name}. Share code ${code}. (${route.src})`,'good');
