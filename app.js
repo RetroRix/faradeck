@@ -44,6 +44,7 @@ const S={
   passport:LS.get('passport',{states:[],log:[]}), plates:LS.get('plates',[]),
   bingo:LS.get('bingo',null), trivia:LS.get('trivia',{score:0,idx:0}),
   radioFavs:LS.get('radioFavs',[]), maint:LS.get('maint',[]), journal:LS.get('journal',[]),
+  places:LS.get('places',[]),
   parkedSpot:LS.get('parkedSpot',null), seeded:LS.get('seeded',false),
   tab:'map', view:'map', scene:'watch', focusCode:null, selPerson:null, selTrip:null, selDrive:null,
 };
@@ -52,7 +53,8 @@ S.focusCode=S.settings.myCode;
 function save(){LS.set('settings',S.settings);LS.set('vehicles',S.vehicles);LS.set('people',S.people);
   LS.set('trips',S.trips);LS.set('fences',S.fences);LS.set('feed',S.feed.slice(0,80));LS.set('drives',S.drives);
   LS.set('passport',S.passport);LS.set('plates',S.plates);LS.set('bingo',S.bingo);LS.set('trivia',S.trivia);
-  LS.set('radioFavs',S.radioFavs);LS.set('maint',S.maint);LS.set('journal',S.journal);LS.set('parkedSpot',S.parkedSpot);LS.set('seeded',true)}
+  LS.set('radioFavs',S.radioFavs);LS.set('maint',S.maint);LS.set('journal',S.journal);LS.set('parkedSpot',S.parkedSpot);LS.set('seeded',true);
+  LS.set('places',S.places)}
 
 /* ---------- demo seed ---------- */
 const DAD_ROUTE=[[44.049,-94.063],[44.35,-93.60],[44.977,-93.265],[43.40,-93.20],[41.586,-93.625],[40.30,-94.50],[39.099,-94.578],[38.50,-95.70],[37.687,-97.330],[36.50,-99.00],[35.222,-101.831],[34.20,-102.50],[33.578,-101.855],[32.40,-103.10],[31.759,-106.487]];
@@ -95,11 +97,13 @@ const RT={myPos:null,myPrev:null,driving:false,driveStart:0,lastPub:0,lastMove:0
   watch:{}, mqtt:null, mqttOn:false, rec:null, recTimer:null, fatigueFired:false,
   demo:{}, myState:null, myCity:null, lastGeocode:0, lastTown:null, tourTown:null,
   mediaSendTarget:null, camStream:null, camRec:null, camChunks:[], voiceRec:null, voiceChunks:[],
-  replay:{playing:false,idx:0,timer:null}, destPrompt:null, tripPick:{from:null,to:null}};
+  replay:{playing:false,idx:0,timer:null}, destPrompt:null, tripPick:{from:null,to:null},
+  radar:{on:false,layer:null,path:null,host:null,timer:null,src:null},
+  showFences:true, showRoute:true, spot:null, layerTap:0, railTimer:null, renamePlace:null};
 const DEMO_CFG={'FD-DAD01':{route:DAD_ROUTE,p:0.44,loopMin:16,base:66,driver:'Dad'},
   'FD-ROB02':{route:ROB_ROUTE,p:0.30,loopMin:8,base:58,driver:'Robert',pingpong:true},
   'FD-DOL03':{route:DOL_ROUTE,p:1,loopMin:9,base:0,driver:'Dolores',ended:true}};
-for(const code in DEMO_CFG)RT.demo[code]={...DEMO_CFG[code],dir:1,spd:DEMO_CFG[code].base,lastT:Date.now()-4000};
+for(const code in DEMO_CFG)RT.demo[code]={...DEMO_CFG[code],dir:1,spd:DEMO_CFG[code].base,lastT:Date.now()-4000,trail:[]};
 
 /* helpers bound to state */
 const myVehicle=()=>S.vehicles.find(v=>!v.is_demo)||S.vehicles[0];
@@ -160,29 +164,111 @@ function toast(msg,kind=''){const d=document.createElement('div');d.className='t
   $('#toastStack').appendChild(d);setTimeout(()=>{d.style.opacity='0';d.style.transition='opacity .4s'},4200);setTimeout(()=>d.remove(),4700)}
 
 /* ================= MAP ================= */
-let map,markers={},routeLine=null,fenceLayers={},tileLayers=[];
+let map,markers={},routeLine=null,fenceLayers={},tileLayers=[],trailLines={};
 function initMap(){
   map=L.map('map',{zoomControl:false}).setView([35.5,-102],5);
   setTile(S.settings.mapStyle);
   L.control.zoom({position:'bottomright'}).addTo(map);
+  map.on('movestart',()=>{hideRail()});
   map.on('click',e=>{
     if(RT.fencePick){RT.fencePick(e.latlng);RT.fencePick=null;return}
+    if(RT.layerTap&&Date.now()-RT.layerTap<350)return; // a marker/layer was tapped, not bare map
+    if(document.body.classList.contains('rail-open')){hideRail();return} // tap only dismisses the rail
+    const sheetWasOpen=S.view!=='map';
     closeSheetToMap();
+    if(sheetWasOpen)return; // tap only dismissed the sheet
+    if(mapFull||document.body.classList.contains('overlay'))return;
+    if($('#modalRoot').firstChild)return; // modal up — never act on map taps
+    if(!$('#promptCard').classList.contains('hidden'))return; // prompt up — never act
+    openSpot(e.latlng);
   });
 }
 const ESRI_BASE='https://server.arcgisonline.com/ArcGIS/rest/services/';
 const TILE_SETS={
   dark:['Canvas/World_Dark_Gray_Base','Canvas/World_Dark_Gray_Reference'],
   light:['Canvas/World_Light_Gray_Base','Canvas/World_Light_Gray_Reference'],
-  satellite:['World_Imagery','Canvas/World_Dark_Gray_Reference']
+  satellite:['World_Imagery','Canvas/World_Dark_Gray_Reference'],
+  terrain:null // OpenTopoMap — single keyless layer, labels baked in
 };
+/* one map-status surface (Skybound #mapNote pattern): names the active
+   overlay + source, and carries tile trouble. Exactly one element. */
+let noteKind=null;
+function showMapNote(text,kind){
+  const n=$('#mapNote');if(!n)return;
+  noteKind=kind||null;n.textContent=text;n.classList.remove('hidden');
+}
+function clearMapNote(){const n=$('#mapNote');if(n)n.classList.add('hidden');noteKind=null}
+let tileChangeT=0,tileErrs=0,tileOks=0,tileErrNoted=false;
 function setTile(style){
   tileLayers.forEach(l=>map.removeLayer(l));tileLayers=[];
+  tileChangeT=Date.now();tileErrs=0;tileOks=0;tileErrNoted=false;
+  const add=(url,opts)=>{
+    const l=L.tileLayer(url,opts);
+    l.on('tileerror',()=>{if(Date.now()-tileChangeT<10000){tileErrs++;
+      if(tileErrs>6&&!tileErrNoted){tileErrNoted=true;
+        showMapNote("Map tiles aren't loading — connection or tile service problem.",'tile')}}});
+    l.on('tileload',()=>{tileOks++;if(tileOks>6&&noteKind==='tile')clearMapNote()});
+    tileLayers.push(l.addTo(map));
+  };
+  if(style==='terrain'){add('https://tile.opentopomap.org/{z}/{x}/{y}.png',
+    {attribution:'© OpenStreetMap contributors, SRTM',maxZoom:17});return}
   const set=TILE_SETS[style]||TILE_SETS.dark;
-  set.forEach(svc=>{
-    tileLayers.push(L.tileLayer(ESRI_BASE+svc+'/MapServer/tile/{z}/{y}/{x}',
-      {attribution:'© Esri, © OpenStreetMap contributors',maxZoom:19}).addTo(map));
-  });
+  set.forEach(svc=>add(ESRI_BASE+svc+'/MapServer/tile/{z}/{y}/{x}',
+    {attribution:'© Esri, © OpenStreetMap contributors',maxZoom:19}));
+}
+/* ---------- weather radar overlay (RainViewer / IEM NEXRAD) ---------- */
+const RV_JSON='https://api.rainviewer.com/public/weather-maps.json';
+const IEM_URL='https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png';
+function inUSBox(ll){return ll.lat>=15&&ll.lat<=75&&ll.lng>=-180&&ll.lng<=-60}
+async function radarFetchPath(){
+  const r=await fetch(RV_JSON);const j=await r.json();
+  const past=(j.radar&&j.radar.past)||[];if(!past.length)throw new Error('no radar frames');
+  return{host:j.host,path:past[past.length-1].path}; // frame paths are opaque — never build from timestamps
+}
+async function setRadar(on){
+  const btn=$('#layerRail [data-ov="radar"]');
+  if(!on){
+    if(RT.radar.layer){map.removeLayer(RT.radar.layer);RT.radar.layer=null}
+    if(RT.radar.timer){clearInterval(RT.radar.timer);RT.radar.timer=null}
+    RT.radar.on=false;RT.radar.path=null;
+    if(btn)btn.classList.remove('on');
+    if(noteKind==='radar')clearMapNote();
+    return;
+  }
+  try{
+    let url;
+    if(inUSBox(map.getCenter())){url=IEM_URL;RT.radar.path=null;
+      RT.radar.src='NOAA NEXRAD radar via Iowa State IEM'}
+    else{const f=await radarFetchPath();RT.radar.host=f.host;RT.radar.path=f.path;
+      url=f.host+f.path+'/256/{z}/{x}/{y}/2/1_1.png';RT.radar.src='RainViewer radar'}
+    const opts={opacity:.6,zIndex:400};
+    if(RT.radar.path)opts.maxNativeZoom=7; // RainViewer serves a placeholder above z7
+    RT.radar.layer=L.tileLayer(url,opts).addTo(map);
+    RT.radar.on=true;if(btn)btn.classList.add('on');
+    showMapNote('Radar overlay: '+RT.radar.src,'radar');
+    if(RT.radar.timer)clearInterval(RT.radar.timer);
+    RT.radar.timer=setInterval(refreshRadarPath,600000); // fresh frame path every 10 min
+  }catch(e){
+    RT.radar.on=false;if(btn)btn.classList.remove('on');
+    showMapNote('Weather radar unavailable right now — the radar service did not answer.','radar');
+  }
+}
+async function refreshRadarPath(){
+  if(!RT.radar.on||!RT.radar.layer||!RT.radar.path)return; // IEM source needs no path refresh
+  try{const f=await radarFetchPath();
+    if(f.path!==RT.radar.path){RT.radar.path=f.path;RT.radar.host=f.host;
+      RT.radar.layer.setUrl(f.host+f.path+'/256/{z}/{x}/{y}/2/1_1.png')}
+  }catch(e){}
+}
+/* ---------- live breadcrumb trails ---------- */
+const TRAIL_COLORS=['#57c8ff','#ffb454','#b48cff','#ff8fa3','#7de08d','#ffd166'];
+function trailColor(code){if(code===S.settings.myCode)return'#3dff9e';
+  let h=0;for(const ch of code)h=(h*31+ch.charCodeAt(0))>>>0;return TRAIL_COLORS[h%TRAIL_COLORS.length]}
+function pushTrail(arr,lat,lng){
+  if(!arr)return;
+  const last=arr[arr.length-1];
+  if(last&&havMi(last,[lat,lng])<0.0124)return; // <20 m — not worth a point
+  arr.push([lat,lng]);if(arr.length>300)arr.splice(0,arr.length-300);
 }
 function pinIcon(code,pos){
   const p=personByCode(code);const name=code===S.settings.myCode?'ME':(p?p.name:'?');
@@ -197,26 +283,39 @@ function refreshMarkers(){
   codes.forEach(code=>{
     const pos=posOf(code);if(!pos){if(markers[code]){map.removeLayer(markers[code]);delete markers[code]}return}
     if(!markers[code]){markers[code]=L.marker([pos.lat,pos.lng],{icon:pinIcon(code,pos)}).addTo(map);
-      markers[code].on('click',()=>{S.focusCode=code;S.selPerson=(personByCode(code)||{}).id||null;updateFocusCard();if(S.view==='dash')renderSheet()});
+      markers[code].on('click',()=>{RT.layerTap=Date.now();closeSpot();S.focusCode=code;S.selPerson=(personByCode(code)||{}).id||null;updateFocusCard();if(S.view==='dash')renderSheet()});
     }else markers[code].setLatLng([pos.lat,pos.lng]);
     markers[code].setIcon(pinIcon(code,pos));
     const p=personByCode(code);
     markers[code].bindPopup(`<b>${esc(code===S.settings.myCode?'You':(p?p.name:'Driver'))}</b> ${isDemoCode(code)?'<span class="pill demo">DEMO</span>':''}<br>${esc(statusSentence(code))}`);
   });
-  // trip route line for focused enroute trip
+  // trip route line for focused enroute trip (rail toggle: RT.showRoute)
   const tr=tripOf(S.focusCode);
   if(routeLine){map.removeLayer(routeLine);routeLine=null}
-  if(tr&&tr.route&&(tr.status==='enroute'||tr.status==='scheduled')){
+  if(RT.showRoute&&tr&&tr.route&&(tr.status==='enroute'||tr.status==='scheduled')){
     routeLine=L.polyline(tr.route.coords,{color:'#57c8ff',weight:3,opacity:.75,dashArray:'1 7',lineCap:'round'}).addTo(map);
     const dest=tr.route.coords[tr.route.coords.length-1];
-    if(!markers['__dest'])markers['__dest']=L.marker(dest,{icon:L.divIcon({className:'fd-dest',html:'<div class="fd-flag">🏁</div>',iconSize:[24,24],iconAnchor:[4,20]})}).addTo(map);
+    if(!markers['__dest']){markers['__dest']=L.marker(dest,{icon:L.divIcon({className:'fd-dest',html:'<div class="fd-flag">🏁</div>',iconSize:[24,24],iconAnchor:[4,20]})}).addTo(map);
+      markers['__dest'].on('click',()=>{RT.layerTap=Date.now()})}
     else markers['__dest'].setLatLng(dest);
   } else if(markers['__dest']){map.removeLayer(markers['__dest']);delete markers['__dest']}
-  // geofences
-  S.fences.forEach(f=>{
-    if(!fenceLayers[f.id])fenceLayers[f.id]=L.circle([f.lat,f.lng],{radius:f.rMi*1609.34,color:'#b48cff',weight:1.5,fillColor:'#b48cff',fillOpacity:.07}).addTo(map).bindPopup(`⌂ ${esc(f.name)}`);
+  // geofences (rail toggle: RT.showFences)
+  if(RT.showFences)S.fences.forEach(f=>{
+    if(!fenceLayers[f.id]){fenceLayers[f.id]=L.circle([f.lat,f.lng],{radius:f.rMi*1609.34,color:'#b48cff',weight:1.5,fillColor:'#b48cff',fillOpacity:.07}).addTo(map).bindPopup(`⌂ ${esc(f.name)}`);
+      fenceLayers[f.id].on('click',()=>{RT.layerTap=Date.now()})}
   });
-  for(const id in fenceLayers)if(!S.fences.find(f=>f.id===id)){map.removeLayer(fenceLayers[id]);delete fenceLayers[id]}
+  for(const id in fenceLayers)if(!RT.showFences||!S.fences.find(f=>f.id===id)){map.removeLayer(fenceLayers[id]);delete fenceLayers[id]}
+  // live breadcrumb trails — solid, code-coloured, distinct from the dashed planned route
+  const want={};
+  const addTrail=(code,pts)=>{if(pts&&pts.length>1)want[code]=pts};
+  Object.keys(RT.watch).forEach(c=>addTrail(c,RT.watch[c].trail));
+  Object.keys(RT.demo).forEach(c=>addTrail(c,RT.demo[c].trail));
+  if(RT.rec&&RT.rec.points)addTrail(S.settings.myCode,RT.rec.points.map(p=>[p.lat,p.lng]));
+  for(const code in trailLines)if(!want[code]){map.removeLayer(trailLines[code]);delete trailLines[code]}
+  for(const code in want){
+    if(trailLines[code])trailLines[code].setLatLngs(want[code]);
+    else trailLines[code]=L.polyline(want[code],{color:trailColor(code),weight:2,opacity:.55,interactive:false}).addTo(map);
+  }
 }
 function updateCounters(){
   let live=0,ontrip=0;
@@ -246,17 +345,20 @@ function mqttConnect(){
     });
   }catch(e){$('#connDot').className='dot off';$('#connLab').textContent='OFFLINE'}
 }
-function pub(code,kind,obj){if(RT.mqtt&&RT.mqttOn)RT.mqtt.publish(`faradeck/${code}/${kind}`,JSON.stringify(obj))}
+function pub(code,kind,obj){if(RT.mqtt&&RT.mqttOn)RT.mqtt.publish(`faradeck/${code}/${kind}`,JSON.stringify(obj),
+  kind==='pos'?{retain:true}:undefined)} // retained pos: a late watcher sees the last position immediately
 function subscribeWatch(code){
   if(!RT.mqtt)return;
   RT.mqtt.subscribe(`faradeck/${code}/pos`);RT.mqtt.subscribe(`faradeck/${code}/event`);
-  if(!RT.watch[code])RT.watch[code]={pos:null,ended:false,sos:false};
+  if(!RT.watch[code])RT.watch[code]={pos:null,ended:false,sos:false,trail:[]};
 }
 function onRemotePos(code,m){
   if(code===S.settings.myCode)return;
-  if(!RT.watch[code])RT.watch[code]={pos:null,ended:false,sos:false};
+  if(!RT.watch[code])RT.watch[code]={pos:null,ended:false,sos:false,trail:[]};
   RT.watch[code].pos={lat:m.lat,lng:m.lng,spd:m.spd||0,hdg:m.hdg||0,alt:m.alt,t:m.t||Date.now(),code};
   RT.watch[code].ended=false;
+  if(!RT.watch[code].trail)RT.watch[code].trail=[];
+  pushTrail(RT.watch[code].trail,m.lat,m.lng);
   evalRules(code);checkFences(code,RT.watch[code].pos);
   refreshMarkers();updateCounters();updateFocusCard();
   if(S.view==='dash'&&S.focusCode===code)renderSheet();
@@ -271,11 +373,11 @@ function onRemoteMsg(code,m){
 }
 function onRemoteEvent(code,m){
   const p=personByCode(code);const name=p?p.name:code;
-  if(!RT.watch[code])RT.watch[code]={pos:null,ended:false,sos:false};
+  if(!RT.watch[code])RT.watch[code]={pos:null,ended:false,sos:false,trail:[]};
   if(m.type==='sos'){RT.watch[code].sos=true;toast(`🆘 SOS from ${name}!`,'alert');addFeed(`SOS — ${name} needs help!`,'alert');showPrompt({title:'🆘 SOS',big:`${name} pressed SOS`,sub:'Open their location and head to them if you can.',actions:[['Directions to them','dir'],['Close',null]],code})}
   if(m.type==='ok'){RT.watch[code].sos=false;toast(`✓ ${name} checked in OK`,'good');addFeed(`${name} checked in: I'm OK.`,'good')}
   if(m.type==='crash'){toast(`⚠ Possible crash — ${name}`,'alert');addFeed(`Possible crash detected for ${name}. Check in with them.`,'alert')}
-  if(m.type==='ended'){RT.watch[code].ended=true;addFeed(`${name}'s drive ended.`,'info')}
+  if(m.type==='ended'){RT.watch[code].ended=true;RT.watch[code].trail=[];addFeed(`${name}'s drive ended.`,'info')}
   refreshMarkers();updateFocusCard();
 }
 
@@ -356,7 +458,8 @@ setInterval(()=>{
     if(d.p>=1||d.p<=0)d.spd=0;
     d.lastT=tNow;
     const tr=tripOf(code);if(tr)tr.progress=d.p;
-    checkFences(code,posOf(code));
+    const dpos=posOf(code);if(dpos)pushTrail(d.trail,dpos.lat,dpos.lng);
+    checkFences(code,dpos);
   }
   refreshMarkers();updateCounters();updateFocusCard();updateFsChip();
   if(S.view==='dash'&&isDemoCode(S.focusCode))renderSheet();
@@ -446,9 +549,67 @@ function applyScene(id){
 function setTab(tab){S.tab=tab;S.view=tab;S.scene='';
   $$('#tabbar .tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
   renderScenes();renderSheet();updateFocusCard()}
+/* ---------- tap-the-map spot sheet + saved places ---------- */
+function closeSpot(){
+  if(RT.spot&&RT.spot.marker&&typeof map!=='undefined'&&map){try{map.removeLayer(RT.spot.marker)}catch(e){}}
+  RT.spot=null;
+}
+async function reverseName(ll){
+  try{
+    const r=await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${ll.lat}&longitude=${ll.lng}&localityLanguage=en`);
+    const j=await r.json();
+    const nm=[j.city||j.locality||'',j.principalSubdivision||''].filter(Boolean).join(', ');
+    return nm||null;
+  }catch(e){return null}
+}
+function openSpot(ll,nameHint){
+  closeSpot();
+  const spot={open:true,lat:ll.lat,lng:ll.lng,name:nameHint||null,marker:null,savedId:null};
+  RT.spot=spot;
+  spot.marker=L.marker([ll.lat,ll.lng],{icon:L.divIcon({className:'fd-dest',
+    html:'<div class="fd-spotpin">📍</div>',iconSize:[28,28],iconAnchor:[14,24]})}).addTo(map);
+  spot.marker.on('click',()=>{RT.layerTap=Date.now()});
+  renderSpotCard();
+  if(!nameHint)reverseName(ll).then(nm=>{if(RT.spot===spot&&nm){spot.name=nm;renderSpotCard()}});
+}
+function renderSpotCard(){
+  const fc=$('#focusCard');const spot=RT.spot;
+  if(!spot||!spot.open||S.view!=='map')return;
+  if(fc.contains(document.activeElement)&&/INPUT/.test(document.activeElement.tagName))return; // don't wipe a name being typed
+  fc.classList.add('open');
+  const dist=RT.myPos?havMi([RT.myPos.lat,RT.myPos.lng],[spot.lat,spot.lng]):null;
+  const saved=spot.savedId?S.places.find(p=>p.id===spot.savedId):null;
+  const destCode=(S.focusCode&&S.focusCode!==S.settings.myCode)?S.focusCode:null;
+  const destName=destCode?((personByCode(destCode)||{}).name||destCode):null;
+  fc.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <span class="fc-name">📍 ${esc(spot.name||'Dropped pin')}</span>
+      <button class="btn small ghost" id="spotX" aria-label="Close spot">✕</button></div>
+    <div class="fc-meta">${spot.lat.toFixed(5)}, ${spot.lng.toFixed(5)}${dist!=null?` • ${fmtMi(dist)} mi from you`:''}</div>
+    <label class="flab">Place name</label>
+    <input class="inp" id="spotName" value="${esc(saved?saved.name:(spot.name||''))}" placeholder="Name this place">
+    <div class="btnrow">
+      <button class="btn small" id="spotDir">Directions</button>
+      ${destCode?`<button class="btn small" id="spotSend">Send to ${esc(destName)}</button>`:''}
+      <button class="btn small ${saved?'':'primary'}" id="spotSave">${saved?'✓ Saved':'☆ Save place'}</button>
+    </div>`;
+  $('#spotX').onclick=()=>{closeSpot();updateFocusCard()};
+  $('#spotDir').onclick=()=>openGmaps(`https://www.google.com/maps/dir/?api=1&destination=${spot.lat},${spot.lng}`);
+  const sv=$('#spotSave');if(sv)sv.onclick=()=>{
+    const nm=$('#spotName').value.trim()||spot.name||'Dropped pin';
+    if(spot.savedId){const pl=S.places.find(p=>p.id===spot.savedId);if(pl){pl.name=nm;save()}}
+    else{const pl={id:'pl-'+uid(),name:nm,lat:spot.lat,lng:spot.lng};S.places.unshift(pl);spot.savedId=pl.id;save()}
+    toast('Place saved: '+nm,'good');renderSpotCard()};
+  const sd=$('#spotSend');if(sd)sd.onclick=()=>{
+    const nm=$('#spotName').value.trim()||spot.name||`${spot.lat.toFixed(5)}, ${spot.lng.toFixed(5)}`;
+    if(isDemoCode(destCode)){toast('Demo driver — destination simulated: “'+nm+'”','good');
+      addFeed(`You sent a destination to ${destName}: ${nm}`,'info');return}
+    pub(destCode,'msg',{t:Date.now(),type:'dest',text:nm,from:S.settings.myName});
+    toast('Destination sent to '+destName,'good');addFeed(`You sent a destination to ${destName}: ${nm}`,'info')};
+}
 function updateFocusCard(){
   const fc=$('#focusCard');
   if(S.view!=='map'){fc.classList.remove('open');return}
+  if(RT.spot&&RT.spot.open){renderSpotCard();return}
   const code=S.focusCode;const p=personByCode(code);const pos=posOf(code);const st=liveStatusOf(code);
   const name=code===S.settings.myCode?'You':(p?p.name:code);
   fc.classList.add('open');
@@ -464,7 +625,7 @@ function updateFocusCard(){
       ${code!==S.settings.myCode?`<button class="btn small" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${pos?pos.lat+','+pos.lng:''}')">Directions to them</button>`:''}
     </div>`;
 }
-function focusOnMap(code){const pos=posOf(code);if(pos&&window.map)map.flyTo([pos.lat,pos.lng],Math.max(map.getZoom(),11))}
+function focusOnMap(code){closeSpot();const pos=posOf(code);if(pos&&window.map)map.flyTo([pos.lat,pos.lng],Math.max(map.getZoom(),11))}
 function openGmaps(url){window.open(url,'_blank')}
 function syncTabs(){$$('#tabbar .tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===S.tab))}
 function closeSheetToMap(){
@@ -564,8 +725,12 @@ function viewDash(sh){
       <button class="btn" id="btnFill">${t('filledup')}</button>
       <button class="btn" onclick="focusOnMap('${code}')">◎ Map</button></div>
     <div class="sec-label">My share code</div>
-    <div style="font-size:13px;color:var(--dim)">Anyone with this code can watch your drive — no sign-in:<br>
-      <span class="kbd" style="font-size:16px">${esc(S.settings.myCode)}</span></div>`
+    <div style="font-size:13px;color:var(--dim)">Anyone with this code — or your follow link — can watch your drive, no sign-in:<br>
+      <span class="kbd" style="font-size:16px">${esc(S.settings.myCode)}</span></div>
+    <div class="btnrow">
+      <button class="btn small primary" id="btnShareCode">⤴ Share follow link</button>
+      <button class="btn small" id="btnCopyCode">Copy link</button>
+    </div>`
   :`<div class="btnrow">
       <button class="btn" onclick="focusOnMap('${code}')">◎ Center on map</button>
       ${pos?`<button class="btn" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${pos.lat},${pos.lng}')">Directions to them</button>`:''}
@@ -580,6 +745,18 @@ function viewDash(sh){
   const bs=$('#btnSOS');if(bs)bs.onclick=sendSOS;
   const bo=$('#btnOK');if(bo)bo.onclick=sendOK;
   const bf=$('#btnFill');if(bf)bf.onclick=()=>{const v=myVehicle();v.fuel=v.tank;v.milesSinceFill=0;save();toast('Tank marked full. Fuel EST reset.','good');renderSheet()};
+  const followUrl=()=>location.origin+location.pathname+'?watch='+encodeURIComponent(S.settings.myCode);
+  const copyFollow=async()=>{const url=followUrl();
+    try{await navigator.clipboard.writeText(url);toast('Follow link copied.','good')}
+    catch(e){const ta=document.createElement('textarea');ta.value=url;document.body.appendChild(ta);
+      ta.select();try{document.execCommand('copy');toast('Follow link copied.','good')}
+      catch(e2){toast('Copy this link: '+url,'alert')}ta.remove()}};
+  const bsh=$('#btnShareCode');if(bsh)bsh.onclick=async()=>{
+    const url=followUrl();
+    if(navigator.share){try{await navigator.share({title:'Follow my drive on Faradeck',
+      text:'Watch my drive LIVE — no sign-in:',url})}catch(e){/* user closed the share sheet */}}
+    else copyFollow()};
+  const bcp=$('#btnCopyCode');if(bcp)bcp.onclick=copyFollow;
   bindDashcam(sh);
 }
 function feedHTML(f){return `<div class="feed-item ${f.kind==='alert'?'alert':f.kind==='good'?'good':''}">
@@ -1020,8 +1197,12 @@ function viewGarage(sh){
   <button data-l="es" class="${S.settings.lang==='es'?'active':''}">Español</button></div>
   <label class="flab">Map style</label><div class="seg"><button data-ms="dark" class="${S.settings.mapStyle==='dark'?'active':''}">Dark</button>
   <button data-ms="light" class="${S.settings.mapStyle==='light'?'active':''}">Light</button>
-  <button data-ms="satellite" class="${S.settings.mapStyle==='satellite'?'active':''}">Satellite</button></div>
+  <button data-ms="satellite" class="${S.settings.mapStyle==='satellite'?'active':''}">Satellite</button>
+  <button data-ms="terrain" class="${S.settings.mapStyle==='terrain'?'active':''}">Terrain</button></div>
   <label class="flab">Fatigue nudge after (hours of driving)</label><input class="inp" id="gsFat" type="number" min="1" max="8" value="${S.settings.fatigueH}">
+  <label class="flab">My share code</label>
+  <div style="font-size:13px;color:var(--dim)">Your code is <span class="kbd" style="font-size:15px">${esc(S.settings.myCode)}</span>. Rotating it gives you a fresh code — anyone following the old one stops seeing your drive.</div>
+  <div class="btnrow"><button class="btn danger" id="gNewCode">New code</button></div>
   <div class="sec-label">Demo data</div>
   <div style="font-size:13px;color:var(--dim)">The demo cast (Dad, Robert, Dolores) is badged DEMO everywhere. Removing it never touches your real trips, people or vehicles.</div>
   <div class="btnrow"><button class="btn danger" id="gDemo">Remove demo data</button>
@@ -1043,6 +1224,16 @@ function viewGarage(sh){
   sh.querySelectorAll('[data-ms]').forEach(b=>b.onclick=()=>{S.settings.mapStyle=b.dataset.ms;save();setTile(b.dataset.ms);renderSheet()});
   $('#gsName').onchange=e=>{S.settings.myName=e.target.value.trim()||'Me';save()};
   $('#gsFat').onchange=e=>{S.settings.fatigueH=clamp(+e.target.value||2,1,8);save()};
+  $('#gNewCode').onclick=()=>{
+    if(!confirm('Generate a new share code? Anyone using your old code will stop seeing your drive.'))return;
+    const old=S.settings.myCode;
+    if(RT.mqtt&&RT.mqttOn){try{RT.mqtt.unsubscribe(`faradeck/${old}/msg`);RT.mqtt.unsubscribe(`faradeck/${old}/event`)}catch(e){}}
+    S.settings.myCode='FD-'+uid().slice(0,5);
+    if(S.focusCode===old)S.focusCode=S.settings.myCode;
+    save();
+    if(RT.mqtt&&RT.mqttOn){RT.mqtt.subscribe(`faradeck/${S.settings.myCode}/msg`);
+      RT.mqtt.subscribe(`faradeck/${S.settings.myCode}/event`)}
+    renderSheet();updateFocusCard();toast('New share code: '+S.settings.myCode,'good')};
   $('#gDemo').onclick=()=>{
     S.people=S.people.filter(p=>!p.is_demo);S.trips=S.trips.filter(x=>!x.is_demo);
     S.vehicles=S.vehicles.filter(x=>!x.is_demo);S.maint=S.maint.filter(m=>!m.is_demo);
@@ -1154,6 +1345,16 @@ function viewParked(sh){
   sh.innerHTML=`${head('Parked Mode','Engine off — here is what is around you')}
   <div class="btnrow">${S.parkedSpot?`<button class="btn" onclick="openGmaps('https://www.google.com/maps/dir/?api=1&destination=${S.parkedSpot.lat},${S.parkedSpot.lng}')">🧭 Walk me back to my car</button>
   <button class="btn ghost" id="pkClear">Forget spot</button>`:`<button class="btn primary" id="pkSave">📍 Remember where I parked</button>`}</div>
+  <div class="sec-label">Saved places</div>
+  ${S.places.map(pl=>RT.renamePlace===pl.id
+    ?`<div class="lrow"><input class="inp" id="plRename" value="${esc(pl.name)}" style="flex:1">
+      <button class="btn small primary" data-plsave="${pl.id}">Save</button>
+      <button class="btn small ghost" data-plcancel="1">✕</button></div>`
+    :`<div class="lrow" data-place="${pl.id}"><div class="lm"><div class="lt">📍 ${esc(pl.name)}</div>
+      <div class="ls">${pl.lat.toFixed(4)}, ${pl.lng.toFixed(4)}${RT.myPos?` • ${fmtMi(havMi([RT.myPos.lat,RT.myPos.lng],[pl.lat,pl.lng]))} mi away`:''}</div></div>
+      <button class="btn small ghost" data-plrename="${pl.id}" title="Rename">✎</button>
+      <button class="btn small danger" data-pldel="${pl.id}" title="Delete">✕</button></div>`).join('')
+    ||'<div class="empty-note">No saved places yet — tap anywhere on the map, then ☆ Save place.</div>'}
   <div class="sec-label">Things to do nearby</div><div id="pkList"><div class="empty-note">${pos?'Searching around you…':'Need a location first — start a drive or pick a person on the map.'}</div></div>
   <div class="sec-label">Golden hour & tonight</div>
   <div class="feed-item">Golden Hour Stop: the hour before sunset is the best photo light of the day — if a viewpoint is on your route, that is the stop to make.</div>
@@ -1161,6 +1362,19 @@ function viewParked(sh){
   const pk=$('#pkSave');if(pk)pk.onclick=()=>{if(!pos){toast('No location yet.','alert');return}
     S.parkedSpot={lat:pos.lat,lng:pos.lng,t:Date.now()};save();renderSheet();toast('Parking spot saved.','good')};
   const pc=$('#pkClear');if(pc)pc.onclick=()=>{S.parkedSpot=null;save();renderSheet()};
+  sh.querySelectorAll('[data-place]').forEach(r=>r.onclick=()=>{
+    const pl=S.places.find(x=>x.id===r.dataset.place);if(!pl||!window.map)return;
+    setTab('map');map.flyTo([pl.lat,pl.lng],Math.max(map.getZoom(),13));
+    openSpot(L.latLng(pl.lat,pl.lng),pl.name);if(RT.spot){RT.spot.savedId=pl.id;renderSpotCard()}});
+  sh.querySelectorAll('[data-plrename]').forEach(b=>b.onclick=e=>{e.stopPropagation();RT.renamePlace=b.dataset.plrename;renderSheet();
+    const inp=$('#plRename');if(inp){inp.focus();inp.select()}});
+  sh.querySelectorAll('[data-pldel]').forEach(b=>b.onclick=e=>{e.stopPropagation();
+    S.places=S.places.filter(x=>x.id!==b.dataset.pldel);save();renderSheet();toast('Place deleted.')});
+  const psv=sh.querySelector('[data-plsave]');if(psv)psv.onclick=()=>{
+    const pl=S.places.find(x=>x.id===psv.dataset.plsave);const inp=$('#plRename');
+    if(pl&&inp&&inp.value.trim()){pl.name=inp.value.trim();save()}
+    RT.renamePlace=null;renderSheet();toast('Place renamed.','good')};
+  const pcn=sh.querySelector('[data-plcancel]');if(pcn)pcn.onclick=()=>{RT.renamePlace=null;renderSheet()};
   if(pos)overpass(pos.lat,pos.lng,'"tourism"~"attraction|museum|viewpoint|gallery"').then(els=>{
     const el=$('#pkList');if(!el)return;
     el.innerHTML=els.length?els.slice(0,8).map(e=>`<div class="lrow"><div class="lm"><div class="lt">${esc(e.tags.name||'Point of interest')}</div>
@@ -1307,6 +1521,64 @@ document.addEventListener('fullscreenchange',()=>{
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&mapFull&&!document.fullscreenElement)setMapFull(false)});
 
+/* ================= LAYERS RAIL (slide-out, Skybound pattern) ================= */
+function openRail(){
+  document.body.classList.add('rail-open');
+  const tab=$('#railTab');if(tab)tab.setAttribute('aria-expanded','true');
+  const rail=$('#layerRail');if(rail)rail.setAttribute('aria-hidden','false');
+  pokeRail();
+}
+function hideRail(){
+  if(!document.body.classList.contains('rail-open'))return;
+  document.body.classList.remove('rail-open');
+  const tab=$('#railTab');if(tab)tab.setAttribute('aria-expanded','false');
+  const rail=$('#layerRail');if(rail)rail.setAttribute('aria-hidden','true');
+  if(RT.railTimer){clearTimeout(RT.railTimer);RT.railTimer=null}
+}
+function pokeRail(){ // auto-hide after ~4 s idle, Skybound-style
+  if(RT.railTimer)clearTimeout(RT.railTimer);
+  if(document.body.classList.contains('rail-open'))
+    RT.railTimer=setTimeout(hideRail,4000);
+}
+function syncRailBase(){
+  $$('#layerRail [data-base]').forEach(b=>b.classList.toggle('on',b.dataset.base===S.settings.mapStyle));
+}
+function locateMe(){
+  if(typeof map==='undefined'||!map){toast('Map unavailable.','alert');return}
+  if(RT.myPos){map.flyTo([RT.myPos.lat,RT.myPos.lng],Math.max(map.getZoom(),13));return}
+  if(!navigator.geolocation){toast('Geolocation is not available on this device.','alert');return}
+  toast('Finding you…');
+  navigator.geolocation.getCurrentPosition(p=>{onMyPos(p);
+    if(RT.myPos)map.flyTo([RT.myPos.lat,RT.myPos.lng],Math.max(map.getZoom(),13))},
+    err=>toast('Location error: '+err.message,'alert'),{enableHighAccuracy:true,timeout:10000});
+}
+function initRail(){
+  syncRailBase();
+  $('#railTab').onclick=()=>{
+    if(document.body.classList.contains('rail-open'))hideRail();else openRail()};
+  $$('#layerRail [data-base]').forEach(b=>b.onclick=()=>{
+    if(typeof map==='undefined'||!map){toast('Map unavailable.','alert');return}
+    S.settings.mapStyle=b.dataset.base;save();setTile(b.dataset.base);syncRailBase();pokeRail()});
+  $$('#layerRail [data-ov]').forEach(b=>b.onclick=()=>{
+    const k=b.dataset.ov;
+    if(k==='radar'){if(typeof map==='undefined'||!map){toast('Map unavailable.','alert');return}
+      setRadar(!RT.radar.on)}
+    else if(k==='fences'){RT.showFences=!RT.showFences;b.classList.toggle('on',RT.showFences);refreshMarkers()}
+    else if(k==='route'){RT.showRoute=!RT.showRoute;b.classList.toggle('on',RT.showRoute);refreshMarkers()}
+    pokeRail()});
+  $('#railMe').onclick=()=>{locateMe();pokeRail()};
+  $('#railFocus').onclick=()=>{focusOnMap(S.focusCode);pokeRail()};
+  $('#railFs').onclick=()=>{hideRail();setMapFull(true)};
+  const rail=$('#layerRail');
+  rail.addEventListener('pointerdown',pokeRail);
+  rail.addEventListener('input',pokeRail);
+  attachAutocomplete($('#mapSearch'),{onPick:r=>{
+    if(typeof map==='undefined'||!map)return;
+    map.flyTo([r.lat,r.lng],Math.max(map.getZoom(),13));
+    openSpot(L.latLng(r.lat,r.lng),r.name);hideRail()}});
+  openRail(); // visible on first load, then auto-hides after ~4 s idle
+}
+
 /* ================= WIRING + INIT ================= */
 $$('#tabbar .tab').forEach(b=>b.onclick=()=>{
   const tab=b.dataset.tab;
@@ -1317,13 +1589,19 @@ $('#fsExitBtn').onclick=()=>setMapFull(false);
 $('#dbSos').onclick=sendSOS;
 $('#dbOk').onclick=sendOK;
 function applyLabels(){applyI18n()}
-try{initMap()}catch(e){console.warn('Map unavailable:',e);window.map=null}
+try{initMap()}catch(e){console.warn('Map unavailable:',e);window.map=null;
+  const fb=$('#mapFallback');if(fb)fb.classList.remove('hidden')}
 renderScenes();applyLabels();mqttConnect();
 refreshMarkers();updateCounters();updateFocusCard();renderSheet();
+initRail();
+if('serviceWorker' in navigator)window.addEventListener('load',()=>{
+  navigator.serviceWorker.register('sw.js').catch(()=>{})});
 if(qs.get('overlay')){$('#overlayUI').classList.remove('hidden')}
 if(qs.get('mapfull'))setMapFull(true);
 if(qs.get('view')){S.view=qs.get('view');S.tab=['dash','trips','people','garage'].includes(S.view)?S.view:'map';syncTabs();renderSheet();updateFocusCard()}
 if(qs.get('scene'))applyScene(qs.get('scene'));
 if(qs.get('focus')){S.focusCode=qs.get('focus').toUpperCase();updateFocusCard();if(S.view==='dash')renderSheet();focusOnMap(S.focusCode)}
+const watchQ=qs.get('watch')||qs.get('follow');
+if(watchQ&&!qs.get('overlay'))watchCode(watchQ.trim().toUpperCase()); // follow link: land on their dashboard
 // gentle demo/live refresh for sheet views that show live data
 setInterval(()=>{if(['people','convoy','passport'].includes(S.view)&&!sheetBusy())renderSheet()},20000);
