@@ -430,7 +430,13 @@ body.overlay #mapNote,body.overlay #mapFallback,body.overlay #hudFull{display:no
 
 /* ============ RESPONSIVE ============ */
 @media (max-width:760px){
-  #sheet{top:auto;bottom:calc(var(--tab-h) + env(safe-area-inset-bottom) + 10px);max-height:54dvh}
+  /* Reserve a right gutter for the vertical LAYERS tab: at full width the
+     sheet ran underneath it and the tab covered sheet content (the
+     directions ARRIVE tile read "2:33 P"). */
+  #sheet{top:auto;bottom:calc(var(--tab-h) + env(safe-area-inset-bottom) + 10px);max-height:54dvh;
+    width:calc(100vw - 46px)}
+  .tile{padding:9px 8px}
+  .tile .tv{font-size:17px}
   .brand-tag{display:none}
   .brand-name{font-size:13px;letter-spacing:.16em}
   .brand{padding:7px 10px 7px 8px;gap:7px}
