@@ -39,7 +39,7 @@ works even if a CDN is down.
 
 ## What's inside
 
-- **Map home** — full-bleed CARTO dark map, people markers, trip route
+- **Map home** — full-bleed Esri dark map (Light and Satellite styles in Garage), people markers, trip route
   line, geofence circles, live counter strip. An expand button switches
   to a **full-screen map**: all chrome hides except a live status chip
   and an exit button (uses the Fullscreen API where available).

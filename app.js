@@ -160,18 +160,26 @@ function toast(msg,kind=''){const d=document.createElement('div');d.className='t
   $('#toastStack').appendChild(d);setTimeout(()=>{d.style.opacity='0';d.style.transition='opacity .4s'},4200);setTimeout(()=>d.remove(),4700)}
 
 /* ================= MAP ================= */
-let map,markers={},routeLine=null,fenceLayers={},tileLayer=null;
+let map,markers={},routeLine=null,fenceLayers={},tileLayers=[];
 function initMap(){
   map=L.map('map',{zoomControl:false}).setView([35.5,-102],5);
   setTile(S.settings.mapStyle);
   L.control.zoom({position:'bottomright'}).addTo(map);
   map.on('click',e=>{if(RT.fencePick){RT.fencePick(e.latlng);RT.fencePick=null}});
 }
+const ESRI_BASE='https://server.arcgisonline.com/ArcGIS/rest/services/';
+const TILE_SETS={
+  dark:['Canvas/World_Dark_Gray_Base','Canvas/World_Dark_Gray_Reference'],
+  light:['Canvas/World_Light_Gray_Base','Canvas/World_Light_Gray_Reference'],
+  satellite:['World_Imagery','Canvas/World_Dark_Gray_Reference']
+};
 function setTile(style){
-  if(tileLayer)map.removeLayer(tileLayer);
-  const url=style==='light'?'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png'
-    :'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-  tileLayer=L.tileLayer(url,{attribution:'© OpenStreetMap © CARTO',maxZoom:19}).addTo(map);
+  tileLayers.forEach(l=>map.removeLayer(l));tileLayers=[];
+  const set=TILE_SETS[style]||TILE_SETS.dark;
+  set.forEach(svc=>{
+    tileLayers.push(L.tileLayer(ESRI_BASE+svc+'/MapServer/tile/{z}/{y}/{x}',
+      {attribution:'© Esri, © OpenStreetMap contributors',maxZoom:19}).addTo(map));
+  });
 }
 function pinIcon(code,pos){
   const p=personByCode(code);const name=code===S.settings.myCode?'ME':(p?p.name:'?');
@@ -929,7 +937,8 @@ function viewGarage(sh){
   <label class="flab">Language / Idioma</label><div class="seg"><button data-l="en" class="${S.settings.lang==='en'?'active':''}">English</button>
   <button data-l="es" class="${S.settings.lang==='es'?'active':''}">Español</button></div>
   <label class="flab">Map style</label><div class="seg"><button data-ms="dark" class="${S.settings.mapStyle==='dark'?'active':''}">Dark</button>
-  <button data-ms="light" class="${S.settings.mapStyle==='light'?'active':''}">Light</button></div>
+  <button data-ms="light" class="${S.settings.mapStyle==='light'?'active':''}">Light</button>
+  <button data-ms="satellite" class="${S.settings.mapStyle==='satellite'?'active':''}">Satellite</button></div>
   <label class="flab">Fatigue nudge after (hours of driving)</label><input class="inp" id="gsFat" type="number" min="1" max="8" value="${S.settings.fatigueH}">
   <div class="sec-label">Demo data</div>
   <div style="font-size:13px;color:var(--dim)">The demo cast (Dad, Robert, Dolores) is badged DEMO everywhere. Removing it never touches your real trips, people or vehicles.</div>
