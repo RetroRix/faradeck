@@ -84,4 +84,6 @@ animating along plausible routes. Garage → "Remove demo data" deletes
 
 Deep links for testing: `?view=dash|trips|people|garage`,
 `?scene=media|replay|backseat|…`, `?focus=FD-DAD01`, `?overlay=FD-DAD01`,
-`?mapfull=1` (open straight into the full-screen map).
+`?mapfull=1` (open straight into the full-screen map),
+`?hudfull=1` (open straight into the full-screen HUD; add `&preset=night`
+etc. and `&focus=FD-DAD01` to aim it).

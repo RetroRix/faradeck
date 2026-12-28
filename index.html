@@ -61,6 +61,14 @@
   </button>
 </div>
 
+<!-- ===== FULL-SCREEN HUD ===== -->
+<div id="hudFull" class="hidden">
+  <button id="hudExitBtn" aria-label="Exit full-screen HUD" title="Exit full-screen HUD">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+  </button>
+  <div id="hudFullBody"></div>
+</div>
+
 <!-- ===== MAP STATUS NOTE (overlay source line / tile trouble) ===== -->
 <div id="mapNote" class="glass hidden"></div>
 
@@ -99,6 +107,7 @@
 <div id="driveBar" class="glass hidden">
   <div class="db-speed"><span id="dbSpeed">0</span><span class="db-unit" id="dbUnit">mph</span></div>
   <div class="db-mid"><div id="dbEta">—</div><div id="dbDest">—</div></div>
+  <button class="db-btn" id="dbFull" aria-label="Full-screen HUD" title="Full-screen HUD">⛶</button>
   <button class="db-btn ok" id="dbOk">I'M OK</button>
   <button class="db-btn sos" id="dbSos">SOS</button>
 </div>

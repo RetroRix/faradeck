@@ -462,6 +462,7 @@ setInterval(()=>{
     checkFences(code,dpos);
   }
   refreshMarkers();updateCounters();updateFocusCard();updateFsChip();
+  if(hudFull)renderHudFull();
   if(S.view==='dash'&&isDemoCode(S.focusCode))renderSheet();
   if(S.view==='trips'&&!sheetBusy())renderSheet();
 },3000);
@@ -645,6 +646,7 @@ function updateDriveBar(){
     else{$('#dbEta').textContent='LIVE DRIVE';$('#dbDest').textContent='Sharing code '+S.settings.myCode}}
   if(RT.driving&&show){$('#sheet').classList.remove('open');$('#focusCard').classList.remove('open')}
   else if(S.view!=='map')$('#sheet').classList.add('open');
+  if(hudFull)renderHudFull();
 }
 function showModal(html){$('#modalRoot').innerHTML=`<div class="modal-veil"><div class="modal glass">${html}</div></div>`}
 function closeModal(){$('#modalRoot').innerHTML=''}
@@ -679,7 +681,7 @@ function head(title,sub){return `<div class="sheet-head"><div><div class="sheet-
   ${sub?`<div class="sheet-sub">${esc(sub)}</div>`:''}</div></div>`}
 
 /* ================= DASHBOARD ================= */
-function gaugeTiles(code){
+function gaugeTileData(code){
   const pos=posOf(code);const v=code===S.settings.myCode?myVehicle():(S.vehicles.find(x=>x.id===(personByCode(code)||{}).vehicle)||myVehicle());
   const preset=S.settings.preset;const tiles=[];
   const hdgTxt=pos?['N','NE','E','SE','S','SW','W','NW'][Math.round(((pos.hdg%360)+360)%360/45)%8]:'—';
@@ -697,7 +699,10 @@ function gaugeTiles(code){
   const set={simple:[progTile,etaTile,battTile],trip:[progTile,etaTile,remTile,fuelTile,hdgTile,battTile],
     care:[etaTile,progTile,battTile,fuelTile],tech:[gTile,altTile,hdgTile,battTile,fuelTile,progTile],
     night:[progTile,etaTile]}[preset]||[progTile,etaTile,fuelTile];
-  return set.map(x=>`<div class="tile"><div class="tv">${x.v}</div><div class="tl">${x.l}</div>${x.s?`<div class="ts">${x.s}</div>`:''}</div>`).join('');
+  return set;
+}
+function gaugeTiles(code){
+  return gaugeTileData(code).map(x=>`<div class="tile"><div class="tv">${x.v}</div><div class="tl">${x.l}</div>${x.s?`<div class="ts">${x.s}</div>`:''}</div>`).join('');
 }
 function viewDash(sh){
   const code=S.focusCode;const p=personByCode(code);const pos=posOf(code);const st=liveStatusOf(code);
@@ -719,6 +724,7 @@ function viewDash(sh){
       <div style="margin-top:8px"><span class="pill ${st==='LIVE'?'live':st==='STALE'?'stale':'ended'}">${st}</span></div></div>
   </div>
   <div class="presets">${presets.map(([id,l])=>`<button class="preset ${S.settings.preset===id?'active':''}" data-preset="${id}">${l}</button>`).join('')}</div>
+  <div class="btnrow" style="margin:0 0 10px"><button class="btn" id="btnHudFull">⛶ Full-screen HUD</button></div>
   <div style="font-size:13.5px;line-height:1.45;margin:2px 0 10px">${esc(statusSentence(code))}</div>
   <div class="tiles">${gaugeTiles(code)}</div>
   ${isMe?`<div class="big-actions">
@@ -745,6 +751,7 @@ function viewDash(sh){
   <div class="sec-label">Event feed</div>
   ${S.feed.slice(0,6).map(feedHTML).join('')||'<div class="empty-note">No events yet.</div>'}`;
   sh.querySelectorAll('[data-preset]').forEach(b=>b.onclick=()=>{S.settings.preset=b.dataset.preset;save();renderSheet()});
+  const bhf=$('#btnHudFull');if(bhf)bhf.onclick=()=>setHudFull(true);
   const bd=$('#btnDrive');if(bd)bd.onclick=()=>RT.driving?stopDrive():startDrive();
   const bs=$('#btnSOS');if(bs)bs.onclick=sendSOS;
   const bo=$('#btnOK');if(bo)bo.onclick=sendOK;
@@ -1575,15 +1582,88 @@ function applyMapFull(){
   [60,320].forEach(ms=>setTimeout(()=>{if(window.map)map.invalidateSize()},ms));
 }
 function setMapFull(on){
-  if(on===mapFull)return;mapFull=on;applyMapFull();
+  if(on===mapFull)return;
+  if(on&&hudFull){hudFull=false;applyHudFull();setHudWakeLock(false)}
+  mapFull=on;applyMapFull();
   if(on){try{const p=document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen();
       if(p&&p.catch)p.catch(()=>{})}catch(e){}}
   else if(document.fullscreenElement){try{document.exitFullscreen()}catch(e){}}
 }
 document.addEventListener('fullscreenchange',()=>{
-  if(!document.fullscreenElement&&mapFull){mapFull=false;applyMapFull()}});
+  if(document.fullscreenElement)return;
+  if(mapFull){mapFull=false;applyMapFull()}
+  if(hudFull){hudFull=false;applyHudFull();setHudWakeLock(false)}});
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&mapFull&&!document.fullscreenElement)setMapFull(false)});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&hudFull&&!document.fullscreenElement)setHudFull(false)});
+
+/* ================= FULL-SCREEN HUD ================= */
+let hudFull=false,hudLock=null;
+async function setHudWakeLock(on){
+  if(on){
+    if(!('wakeLock' in navigator))return; // unsupported platform — silent no-op
+    try{hudLock=await navigator.wakeLock.request('screen')}catch(e){hudLock=null}
+  }else{
+    try{if(hudLock)await hudLock.release()}catch(e){}
+    hudLock=null;
+  }
+}
+document.addEventListener('visibilitychange',()=>{
+  if(hudFull&&document.visibilityState==='visible')setHudWakeLock(true)});
+function renderHudFull(){
+  if(!hudFull)return;
+  const body=$('#hudFullBody');if(!body)return;
+  const code=S.focusCode;const p=personByCode(code);const pos=posOf(code);const st=liveStatusOf(code);
+  const name=code===S.settings.myCode?'You':(p?p.name:code);
+  const isMe=code===S.settings.myCode;
+  const spd=pos?pos.spd:0;const spdTxt=fmtSpd(spd);
+  const hdg=pos?((pos.hdg%360)+360)%360:0;
+  const hdgCard=pos?['N','NE','E','SE','S','SW','W','NW'][Math.round(hdg/45)%8]:'—';
+  document.body.classList.toggle('night',S.settings.preset==='night');
+  const presets=[['simple','Simple'],['trip','Trip'],['care','Care'],['tech','Tech'],['night','Night HUD']];
+  body.innerHTML=`
+  <div class="hf-top">
+    <div class="hf-id"><span class="pill ${st==='LIVE'?'live':st==='STALE'?'stale':'ended'}">${st}</span>
+      <span class="hf-name">${esc(name)}${isDemoCode(code)?' • DEMO':''}</span></div>
+  </div>
+  <div class="hf-body">
+    <div class="hf-speedbox">
+      <div class="hf-speed${String(spdTxt).length>=3?' long':''}">${spdTxt}</div>
+      <div class="hf-unitrow"><span class="hf-unit">${spdUnit().toUpperCase()}</span>
+        <span class="hf-state">${pos?(spd>3?'MOVING':'STOPPED'):'NO SIGNAL'}</span>
+        <span class="hf-hdg">${pos?Math.round(hdg)+'° '+hdgCard:''}</span></div>
+    </div>
+    <div class="hf-side">
+      <div class="hf-status">${esc(statusSentence(code))}</div>
+      <div class="hf-tiles">${gaugeTileData(code).map(x=>`<div class="hf-tile"><div class="hv${String(x.v).length>6?' fit':''}">${x.v}</div><div class="hl">${x.l}</div>${x.s?`<div class="hs">${x.s}</div>`:''}</div>`).join('')}</div>
+      ${S.settings.preset==='care'&&isMe?`<div class="hf-care">
+        <button class="big-btn sos" id="hfSOS">${t('sos')}</button>
+        <button class="big-btn okb" id="hfOK">${t('imok')}</button></div>`:''}
+    </div>
+  </div>
+  <div class="hf-presets">${presets.map(([id,l])=>`<button class="preset hf-preset ${S.settings.preset===id?'active':''}" data-hfpreset="${id}">${l}</button>`).join('')}</div>`;
+  body.querySelectorAll('[data-hfpreset]').forEach(b=>b.onclick=()=>{
+    S.settings.preset=b.dataset.hfpreset;save();renderHudFull();
+    if(S.view==='dash')renderSheet()});
+  const bso=$('#hfSOS');if(bso)bso.onclick=sendSOS;
+  const bok=$('#hfOK');if(bok)bok.onclick=sendOK;
+}
+function applyHudFull(){
+  document.body.classList.toggle('hudfull',hudFull);
+  $('#hudFull').classList.toggle('hidden',!hudFull);
+  if(hudFull)renderHudFull();
+}
+function setHudFull(on){
+  if(on===hudFull)return;
+  if(on&&mapFull){mapFull=false;applyMapFull()} // the two full-screen modes never fight
+  hudFull=on;applyHudFull();
+  if(on){try{const p=document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen();
+      if(p&&p.catch)p.catch(()=>{})}catch(e){}
+    setHudWakeLock(true)}
+  else{setHudWakeLock(false);
+    if(document.fullscreenElement){try{document.exitFullscreen()}catch(e){}}}
+}
 
 /* ================= LAYERS RAIL (slide-out, Skybound pattern) ================= */
 function openRail(){
@@ -1650,6 +1730,8 @@ $$('#tabbar .tab').forEach(b=>b.onclick=()=>{
   else setTab(tab)});
 $('#mapFsBtn').onclick=()=>setMapFull(true);
 $('#fsExitBtn').onclick=()=>setMapFull(false);
+$('#hudExitBtn').onclick=()=>setHudFull(false);
+const dbf=$('#dbFull');if(dbf)dbf.onclick=()=>setHudFull(true);
 $('#dbSos').onclick=sendSOS;
 $('#dbOk').onclick=sendOK;
 function applyLabels(){applyI18n()}
@@ -1667,5 +1749,9 @@ if(qs.get('scene'))applyScene(qs.get('scene'));
 if(qs.get('focus')){S.focusCode=qs.get('focus').toUpperCase();updateFocusCard();if(S.view==='dash')renderSheet();focusOnMap(S.focusCode)}
 const watchQ=qs.get('watch')||qs.get('follow');
 if(watchQ&&!qs.get('overlay'))watchCode(watchQ.trim().toUpperCase()); // follow link: land on their dashboard
+if(qs.get('hudfull')){ // deep link: open straight into the full-screen HUD (optional &preset=)
+  const pr=qs.get('preset');
+  if(pr&&['simple','trip','care','tech','night'].includes(pr))S.settings.preset=pr;
+  S.view='dash';S.tab='dash';syncTabs();renderSheet();setHudFull(true)}
 // gentle demo/live refresh for sheet views that show live data
 setInterval(()=>{if(['people','convoy','passport'].includes(S.view)&&!sheetBusy())renderSheet()},20000);
