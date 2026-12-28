@@ -95,7 +95,7 @@ const RT={myPos:null,myPrev:null,driving:false,driveStart:0,lastPub:0,lastMove:0
   watch:{}, mqtt:null, mqttOn:false, rec:null, recTimer:null, fatigueFired:false,
   demo:{}, myState:null, myCity:null, lastGeocode:0, lastTown:null, tourTown:null,
   mediaSendTarget:null, camStream:null, camRec:null, camChunks:[], voiceRec:null, voiceChunks:[],
-  replay:{playing:false,idx:0,timer:null}, destPrompt:null};
+  replay:{playing:false,idx:0,timer:null}, destPrompt:null, tripPick:{from:null,to:null}};
 const DEMO_CFG={'FD-DAD01':{route:DAD_ROUTE,p:0.44,loopMin:16,base:66,driver:'Dad'},
   'FD-ROB02':{route:ROB_ROUTE,p:0.30,loopMin:8,base:58,driver:'Robert',pingpong:true},
   'FD-DOL03':{route:DOL_ROUTE,p:1,loopMin:9,base:0,driver:'Dolores',ended:true}};
@@ -165,7 +165,10 @@ function initMap(){
   map=L.map('map',{zoomControl:false}).setView([35.5,-102],5);
   setTile(S.settings.mapStyle);
   L.control.zoom({position:'bottomright'}).addTo(map);
-  map.on('click',e=>{if(RT.fencePick){RT.fencePick(e.latlng);RT.fencePick=null}});
+  map.on('click',e=>{
+    if(RT.fencePick){RT.fencePick(e.latlng);RT.fencePick=null;return}
+    closeSheetToMap();
+  });
 }
 const ESRI_BASE='https://server.arcgisonline.com/ArcGIS/rest/services/';
 const TILE_SETS={
@@ -464,6 +467,13 @@ function updateFocusCard(){
 function focusOnMap(code){const pos=posOf(code);if(pos&&window.map)map.flyTo([pos.lat,pos.lng],Math.max(map.getZoom(),11))}
 function openGmaps(url){window.open(url,'_blank')}
 function syncTabs(){$$('#tabbar .tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===S.tab))}
+function closeSheetToMap(){
+  if(mapFull)return; // full-screen map has its own exit control
+  if(document.body.classList.contains('overlay'))return;
+  if($('#modalRoot').firstChild)return; // a modal (SOS / crash confirm) is up — never dismiss via map
+  if(!$('#promptCard').classList.contains('hidden'))return; // NAVIGATE? / incoming prompt is up
+  if(S.view!=='map')setTab('map');
+}
 function updateDriveBar(){
   const show=RT.driving&&RT.myPos&&RT.myPos.spd>10;
   $('#driveBar').classList.toggle('hidden',!show);
@@ -598,6 +608,68 @@ async function getRoute(a,b){
     return{coords:[[a.lat,a.lng],[b.lat,b.lng]],distMi:d,durMin:d/45*60,src:'straight-line estimate (router offline)'}}
 }
 
+/* ================= PLACE AUTOCOMPLETE =================
+   Live Nominatim suggestions under a place input. The dropdown lives on
+   <body> (position:fixed) so sheet re-renders can't destroy it and the
+   sheet's overflow can't clip it. Picking a row fills the input and,
+   for the trip form, stores the coordinates so filing skips geocoding. */
+let acDrop=null,acInput=null,acTimer=null,acSeq=0;
+function acClose(){if(acDrop){acDrop.remove();acDrop=null}acInput=null}
+function acPosition(){
+  if(!acDrop||!acInput)return;
+  if(!acInput.isConnected){acClose();return}
+  const r=acInput.getBoundingClientRect();
+  const left=Math.max(6,Math.min(r.left,innerWidth-r.width-6));
+  acDrop.style.left=left+'px';acDrop.style.width=r.width+'px';
+  const dh=acDrop.offsetHeight||160;
+  if(r.bottom+4+dh<=innerHeight-6)acDrop.style.top=(r.bottom+4)+'px';
+  else acDrop.style.top=Math.max(6,r.top-4-dh)+'px';
+}
+function acShow(input,rows,cb){
+  acClose();acInput=input;
+  const d=document.createElement('div');d.className='ac-drop glass';acDrop=d;
+  if(rows===null)d.innerHTML='<div class="ac-row ac-none">Place search unavailable</div>';
+  else if(!rows.length)d.innerHTML='<div class="ac-row ac-none">No matches</div>';
+  else d.innerHTML=rows.map((r,i)=>{const parts=r.display_name.split(',');
+    const rest=parts.slice(1).join(',').trim();
+    return `<button type="button" class="ac-row" data-ac="${i}"><span class="ac-main">${esc(parts[0])}</span>${rest?`<span class="ac-sub">${esc(rest)}</span>`:''}</button>`}).join('');
+  document.body.appendChild(d);
+  d.querySelectorAll('[data-ac]').forEach(b=>b.addEventListener('pointerdown',e=>{
+    e.preventDefault();
+    const r=rows[+b.dataset.ac];if(!r)return;
+    input.value=r.display_name;acClose();input.focus();
+    if(cb&&cb.onPick)cb.onPick({lat:+r.lat,lng:+r.lon,
+      name:r.display_name.split(',').slice(0,2).join(','),display:r.display_name});
+  }));
+  acPosition();
+}
+async function acSearch(input,q,cb){
+  const seq=++acSeq;let rows=null;
+  try{
+    const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q='+encodeURIComponent(q),
+      {headers:{'Accept':'application/json'}});
+    rows=await r.json();
+  }catch(e){rows=null}
+  if(seq!==acSeq||document.activeElement!==input||!input.isConnected)return;
+  acShow(input,rows,cb);
+}
+function attachAutocomplete(input,cb){
+  if(!input||input.dataset.acBound)return;input.dataset.acBound='1';
+  input.setAttribute('autocomplete','off');
+  input.addEventListener('input',()=>{
+    if(cb&&cb.onType)cb.onType();
+    const q=input.value.trim();clearTimeout(acTimer);
+    if(q.length<2){acClose();return}
+    acTimer=setTimeout(()=>acSearch(input,q,cb),300);
+  });
+  input.addEventListener('keydown',e=>{if(e.key==='Escape')acClose()});
+  input.addEventListener('blur',()=>setTimeout(()=>{if(acInput===input)acClose()},180));
+}
+document.addEventListener('pointerdown',e=>{
+  if(acDrop&&acInput&&!acDrop.contains(e.target)&&e.target!==acInput)acClose()},true);
+document.addEventListener('scroll',()=>{if(acDrop)acPosition()},true);
+window.addEventListener('resize',()=>{if(acDrop)acPosition()});
+
 /* ================= TRIPS ================= */
 function tripRow(tr){
   const eta=tripEta(tr);const prog=Math.round(tripProgress(tr)*100);
@@ -630,12 +702,19 @@ function viewTrips(sh){
   sh.querySelectorAll('[data-trip]').forEach(r=>r.onclick=()=>{S.selTrip=r.dataset.trip;
     const tr=S.trips.find(x=>x.id===S.selTrip);if(tr){S.focusCode=tr.code}renderSheet();refreshMarkers()});
   const det=$('#tripDetail');if(det)bindTripDetail(det);
+  attachAutocomplete($('#tfFrom'),{onType:()=>{RT.tripPick.from=null},
+    onPick:r=>{RT.tripPick.from={lat:r.lat,lng:r.lng,name:r.name,q:r.display}}});
+  attachAutocomplete($('#tfTo'),{onType:()=>{RT.tripPick.to=null},
+    onPick:r=>{RT.tripPick.to={lat:r.lat,lng:r.lng,name:r.name,q:r.display}}});
   $('#tfGo').onclick=async()=>{
     const btn=$('#tfGo');btn.disabled=true;btn.textContent='Routing…';
     try{
       const fromQ=$('#tfFrom').value.trim(),toQ=$('#tfTo').value.trim();
       if(!fromQ||!toQ)throw new Error('Enter both From and To places.');
-      const a=await geocode(fromQ),b=await geocode(toQ);const route=await getRoute(a,b);
+      const pf=RT.tripPick.from,pt=RT.tripPick.to;
+      const a=(pf&&pf.q===fromQ)?{lat:pf.lat,lng:pf.lng,name:pf.name}:await geocode(fromQ);
+      const b=(pt&&pt.q===toQ)?{lat:pt.lat,lng:pt.lng,name:pt.name}:await geocode(toQ);
+      const route=await getRoute(a,b);
       const driver=$('#tfDriver').value.trim()||'Driver';
       const veh=S.vehicles.find(v=>v.id===$('#tfVeh').value);
       const when=$('#tfWhen').value?new Date($('#tfWhen').value):new Date();
@@ -643,6 +722,7 @@ function viewTrips(sh){
       const tr={id:'tr-'+uid(),code,personId:null,driverName:driver,vehicle:veh?veh.name:'',
         fromName:a.name,toName:b.name,route:{coords:route.coords,distMi:route.distMi,durMin:route.durMin},
         departAt:when.toISOString(),plannedMin:Math.round(route.durMin),status:'scheduled',is_demo:0,progress:0,routeSrc:route.src};
+      RT.tripPick.from=null;RT.tripPick.to=null;
       S.trips.unshift(tr);
       if(!S.people.find(p=>p.code===code)){S.people.push({id:'p-'+uid(),name:driver,rel:'Trip driver',code,vehicle:veh?veh.id:null,is_demo:0})}
       save();addFeed(`Trip filed: ${driver} → ${b.name}. Share code ${code}. (${route.src})`,'good');
@@ -739,6 +819,7 @@ function bindPersonDetail(sh){
   const p=S.people.find(x=>x.id===S.selPerson);if(!p)return;
   const send=(kind,val)=>{if(isDemoCode(p.code)){toast('Demo driver — message simulated: “'+val+'”','good');addFeed(`You sent to ${p.name}: ${val}`,'info');return}
     pub(p.code,'msg',{t:Date.now(),type:kind,text:val,from:S.settings.myName});toast('Sent to '+p.name,'good');addFeed(`You sent to ${p.name}: ${val}`,'info')};
+  attachAutocomplete($('#cmDest'));
   const ng=$('#cmNoteGo');if(ng)ng.onclick=()=>{const v=$('#cmNote').value.trim();if(v){send('note',v);$('#cmNote').value=''}};
   const dg=$('#cmDestGo');if(dg)dg.onclick=()=>{const v=$('#cmDest').value.trim();if(v){send('dest',v);$('#cmDest').value=''}};
   const vb=$('#cmVoice');if(vb)vb.onclick=()=>toggleVoiceNote(vb);
@@ -836,6 +917,7 @@ function viewMedia(sh){
     <div class="btnrow"><button class="btn primary" id="sdGo">Send to driver</button></div>
     <div style="font-size:12px;color:var(--dim)">The driver gets a big prompt. Radio favorites below can also be sent from the Radio tab with the ➤ button.</div>
     <div class="sec-label">Passenger picks — radio near ${esc(mkt[0])}</div><div id="sdStations"><div class="empty-note">Open the Radio tab to load stations, then send from there.</div></div>`;
+    attachAutocomplete(body.querySelector('#sdDest'));
     body.querySelector('#sdGo').onclick=()=>{
       const code=body.querySelector('#sdWho').value;const url=body.querySelector('#sdUrl').value.trim();
       const dest=body.querySelector('#sdDest').value.trim();
@@ -1226,7 +1308,10 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&mapFull&&!document.fullscreenElement)setMapFull(false)});
 
 /* ================= WIRING + INIT ================= */
-$$('#tabbar .tab').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
+$$('#tabbar .tab').forEach(b=>b.onclick=()=>{
+  const tab=b.dataset.tab;
+  if(tab!=='map'&&tab===S.tab)setTab('map'); // tapping the active tab again closes its sheet
+  else setTab(tab)});
 $('#mapFsBtn').onclick=()=>setMapFull(true);
 $('#fsExitBtn').onclick=()=>setMapFull(false);
 $('#dbSos').onclick=sendSOS;
